@@ -35,6 +35,7 @@ from workbench.questions.retrieval import guest_extract
 from workbench.questions.conversation import ConversationStore, ConversationBusy
 from workbench.questions.agent import AgentError, validate_answer
 from workbench.questions.library import ProjectLibrary
+from workbench.tasks.routes import install_task_routes
 
 
 question_logger = logging.getLogger('workbench.questions')
@@ -77,6 +78,8 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
         if session is None:
             raise HTTPException(401, 'Guest session required')
         return session[0]
+
+    install_task_routes(app, engine, require_guest, owner_id)
 
     @app.post('/api/guest/session')
     def start_guest(request: Request, response: Response):

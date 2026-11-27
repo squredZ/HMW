@@ -5,6 +5,16 @@ import GuestPage from './GuestPage'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
+it('opens the DIY task center from guest navigation', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('{}'))
+    .mockResolvedValueOnce(new Response('', {status:404})).mockResolvedValueOnce(new Response('[]'))
+    .mockResolvedValueOnce(new Response('[]')).mockResolvedValueOnce(new Response('{"items":[],"has_more":false}')))
+  render(<GuestPage onOwnerLogin={()=>{}} />)
+  await screen.findByText('暂未发布工作状态。')
+  fireEvent.click(screen.getByRole('button',{name:'DIY 任务中心'}))
+  expect(await screen.findByRole('button',{name:'登记任务'})).toBeTruthy()
+})
+
 it('opens a temporary session and shows explicitly shared owner information', async () => {
   const fetcher = vi.fn()
     .mockResolvedValueOnce(new Response(JSON.stringify({kind:'guest'}),{status:200}))

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from workbench.jobs.models import Job
 from workbench.issues.analysis_models import IssueAnalysis, IssueAttachment
 from workbench.issues.analysis_worker import process_analysis_one
+from workbench.tasks.worker import process_task_one
 from workbench.jobs.queue import JobQueue, StaleLease
 from workbench.knowledge.models import KnowledgeVersion, SourceVersion
 from workbench.knowledge.parsers.office import ParseBlocked, parse_office
@@ -169,7 +170,8 @@ def main() -> None:
             imported = process_one(engine, root, worker_id)
             config_path = os.environ.get('HMW_ANALYSIS_CONFIG_PATH')
             analyzed = process_analysis_one(engine, root, Path(config_path) if config_path else None, worker_id)
-            if not imported and not analyzed:
+            tasked = process_task_one(engine, root, Path(config_path) if config_path else None, worker_id)
+            if not imported and not analyzed and not tasked:
                 time.sleep(1)
     except KeyboardInterrupt:
         pass

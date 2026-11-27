@@ -134,6 +134,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
     object_root = Path(storage_root or os.environ.get("HMW_STORAGE_ROOT", "./workbench-objects"))
 
     app.add_middleware(IssueBodyLimit, max_bytes=10 * 1024 * 1024 + 128 * 1024)
+    app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/guest/tasks')
     app.add_middleware(UploadLimitMiddleware, max_body_bytes=max_file_bytes * max_batch_files + 1024 * 1024)
     install_request_logging(app)
     sessions = SessionStore()

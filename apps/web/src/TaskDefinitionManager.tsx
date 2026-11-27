@@ -1,4 +1,5 @@
-import { FormEvent, useEffect, useRef, useState } from 'react'
+import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 type Project = {id:string; name:string; role:string}
 type Input = {key:string; label:string; kind:'text' | 'file'; required:boolean}
@@ -21,7 +22,10 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
   const [editing, setEditing] = useState<Definition | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  const [deleting, setDeleting] = useState<Definition | null>(null)
   const pending = useRef<AbortController | null>(null)
+  const dialog = useRef<HTMLDivElement | null>(null)
+  const previousFocus = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     if (!project) return
@@ -34,6 +38,22 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
     return ()=>controller.abort()
   }, [project, offset, revision])
   useEffect(()=>()=>pending.current?.abort(), [])
+  useEffect(() => {
+    if (!deleting) return
+    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dialog.current?.focus()
+    return () => previousFocus.current?.focus()
+  }, [deleting])
+
+  function dialogKey(event:KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape' && !busy) { event.preventDefault(); setDeleting(null); return }
+    if (event.key !== 'Tab') return
+    const buttons = dialog.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+    if (!buttons?.length) { event.preventDefault(); return }
+    const first = buttons[0], last = buttons[buttons.length - 1]
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) { event.preventDefault(); last.focus() }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+  }
 
   function changeInput(index:number, value:Partial<Input>) {
     setDraft(current=>current && ({...current, inputs:current.inputs.map((item, i)=>i === index ? {...item,...value} : item)}))
@@ -58,7 +78,7 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
     finally { if (!controller.signal.aborted) setBusy(false) }
   }
   async function remove(item:Definition) {
-    if (busy || !window.confirm(`确定删除任务类型“${item.name}”？`)) return
+    if (busy) return
     setBusy(true); setMessage('')
     const controller = new AbortController(); pending.current = controller
     try {
@@ -66,7 +86,7 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
         method:'DELETE',credentials:'same-origin',signal:controller.signal,headers:{'X-CSRF-Token':csrf},
       })
       if (!response.ok) throw new Error(response.status === 409 ? '配置已被修改，请重新加载后删除。' : '删除失败，请重试。')
-      if (!controller.signal.aborted) { setDraft(null); setEditing(null); setMessage('任务类型已删除。'); setRevision(value=>value+1) }
+      if (!controller.signal.aborted) { setDeleting(null); setDraft(null); setEditing(null); setMessage('任务类型已删除。'); setRevision(value=>value+1) }
     } catch (error) { if (!controller.signal.aborted) setMessage((error as Error).message || '删除失败，请重试。') }
     finally { if (!controller.signal.aborted) setBusy(false) }
   }
@@ -75,13 +95,13 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
     setEditing(item); setDraft(values); setMessage('')
   }
   return <section className="card task-definition-manager"><h2>任务编排</h2>
-    <p>配置项目任务的输入、提示词和只读资源。任务运行功能仍在开发，保存配置后暂不能由访客发起。</p>
+    <p>配置项目任务的输入、提示词和只读资源。目前仅支持不含文件、Skill 和代码库的文本任务，其余任务类型暂不向访客开放。</p>
     <label>编排项目<select value={project} disabled={busy} onChange={event=>{setProject(event.target.value);setDraft(null);setEditing(null);setPage(null);setOffset(0);setMessage('')}}>
       <option value="">选择项目</option>{projects.filter(item=>item.role === 'owner' || item.role === 'maintainer').map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>
     {project && <><div className="actions"><button type="button" disabled={busy} onClick={()=>{setEditing(null);setDraft(emptyDraft());setMessage('')}}>新建任务类型</button>
       <button type="button" className="secondary" disabled={busy} onClick={()=>setRevision(value=>value+1)}>刷新配置</button></div>
-      {page && <>{page.items.length === 0 && <p>暂无任务类型。</p>}<ul>{page.items.map(item=><li key={item.id}>{item.name} · {item.enabled ? '已启用' : '未启用'} · 版本 {item.version} <button type="button" className="secondary" disabled={busy} onClick={()=>edit(item)}>编辑 {item.name}</button> <button type="button" className="secondary" disabled={busy} onClick={()=>void remove(item)}>删除 {item.name}</button></li>)}</ul>
+      {page && <>{page.items.length === 0 && <p>暂无任务类型。</p>}<ul>{page.items.map(item=><li key={item.id}>{item.name} · {item.enabled ? '已启用' : '未启用'} · 版本 {item.version} <button type="button" className="secondary" disabled={busy} onClick={()=>edit(item)}>编辑 {item.name}</button> <button type="button" className="secondary" disabled={busy} onClick={()=>setDeleting(item)}>删除 {item.name}</button></li>)}</ul>
         <div className="actions"><button type="button" className="secondary" disabled={busy || offset === 0} onClick={()=>setOffset(value=>Math.max(0,value-50))}>上一页</button><button type="button" className="secondary" disabled={busy || !page.has_more || offset >= 10000} onClick={()=>setOffset(value=>value+50)}>下一页</button></div></>}
     </>}
     {draft && <form onSubmit={save}><h3>{editing ? '编辑任务类型' : '新建任务类型'}</h3>
@@ -96,11 +116,19 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
         <button type="button" className="secondary" disabled={busy} onClick={()=>setDraft({...draft,inputs:draft.inputs.filter((_,i)=>i !== index)})}>移除输入 {index+1}</button>
       </div>)}<button type="button" className="secondary" disabled={busy || draft.inputs.length >= 20} onClick={()=>setDraft({...draft,inputs:[...draft.inputs,{key:'',label:'',kind:'text',required:true}]})}>添加输入</button></fieldset>
       <fieldset><legend>可用工具</legend>{tools.map(([key,label])=><label className="check" key={key}><input type="checkbox" checked={draft.tools.includes(key)} disabled={busy} onChange={event=>setDraft({...draft,tools:event.target.checked ? [...draft.tools,key] : draft.tools.filter(item=>item !== key)})} />{label}</label>)}</fieldset>
-      <label>知识模块（每行一个）<textarea value={draft.knowledge_modules.join('\n')} disabled={busy} onChange={event=>setDraft({...draft,knowledge_modules:event.target.value.split('\n')})} onBlur={()=>setDraft({...draft,knowledge_modules:lines(draft.knowledge_modules.join('\n'))})} /></label>
+      <label>知识模块（每行一个）<textarea value={draft.knowledge_modules.join('\n')} disabled={busy} onChange={event=>setDraft({...draft,knowledge_modules:event.target.value.split('\n')})} onBlur={()=>setDraft({...draft,knowledge_modules:lines(draft.knowledge_modules.join('\n'))})} /></label><p>留空表示不加载知识模块；需要公共知识时请填写“公共知识”。</p>
       <label>Skill 标识（每行一个）<textarea value={draft.skill_ids.join('\n')} disabled={busy} onChange={event=>setDraft({...draft,skill_ids:event.target.value.split('\n')})} onBlur={()=>setDraft({...draft,skill_ids:lines(draft.skill_ids.join('\n'))})} /></label>
       <label>代码库标识（每行一个）<textarea value={draft.code_repository_ids.join('\n')} disabled={busy} onChange={event=>setDraft({...draft,code_repository_ids:event.target.value.split('\n')})} onBlur={()=>setDraft({...draft,code_repository_ids:lines(draft.code_repository_ids.join('\n'))})} /></label>
       <div className="actions"><button disabled={busy}>保存任务类型</button><button type="button" className="secondary" disabled={busy} onClick={()=>{setDraft(null);setEditing(null)}}>取消</button></div>
     </form>}
     {message && <p role="status">{message}</p>}
+    {deleting && createPortal(<div className="issue-dialog-backdrop" onMouseDown={event=>{if (event.target === event.currentTarget && !busy) setDeleting(null)}}>
+      <div ref={dialog} className="card issue-dialog task-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="task-delete-title" tabIndex={-1} onKeyDown={dialogKey}>
+        <h2 id="task-delete-title">删除任务类型</h2><p>确定删除“{deleting.name}”？</p>
+        {message && <p role="status">{message}</p>}
+        <div className="issue-dialog-actions"><button type="button" className="secondary" disabled={busy} onClick={()=>setDeleting(null)}>取消删除</button>
+          <button type="button" disabled={busy} onClick={()=>void remove(deleting)}>确认删除</button></div>
+      </div>
+    </div>, document.body)}
   </section>
 }

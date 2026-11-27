@@ -4,12 +4,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 class IssueBodyLimit:
-    def __init__(self, app: ASGIApp, max_bytes: int = 256 * 1024):
+    def __init__(self, app: ASGIApp, max_bytes: int = 256 * 1024, path: str = '/api/guest/issues'):
         self.app = app
         self.max_bytes = max_bytes
+        self.path = path
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope['type'] != 'http' or scope['method'] != 'POST' or scope['path'] != '/api/guest/issues':
+        if scope['type'] != 'http' or scope['method'] != 'POST' or scope['path'] != self.path:
             await self.app(scope, receive, send)
             return
         chunks = bytearray()
