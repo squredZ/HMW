@@ -1,24 +1,13 @@
 import { FormEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { issueStateLabels } from './issueStates'
+import IssueListTable, { analysisLabel } from './IssueListTable'
+import { analysisFailureMessage } from './issueStates'
 
 type Project = { id: string; name: string }
 type Usage = { input: number; output: number; cache_read: number; cache_write: number; total: number; partial?: boolean }
 type Analysis = { id?: string; state: string; report?: string | null; reason?: string | null; usage?: Usage | null; created_at?: number }
-type Issue = { id: string; project_id?: string; project_name?: string; module?: string | null; title?: string | null; description?: string | null; log_filename?: string | null; state?: string; analysis?: Analysis | null }
+type Issue = { id: string; project_id?: string; project_name?: string; module?: string | null; title?: string | null; description?: string | null; log_filename?: string | null; state?: string; created_at?:string; analysis?: Analysis | null }
 type IssueList = { items: Issue[]; has_more: boolean }
-
-const analysisReasons = new Map<string, string>([
-  ['model_not_configured', '分析模型未配置，请联系负责人配置模型。'],
-  ['code_root_unavailable', '项目代码目录不可用，请联系负责人检查配置。'],
-  ['skill_root_unavailable', '技能目录不可用，请联系负责人检查配置。'],
-  ['skill_limit', '匹配的 Skill 过多或内容过长，请联系负责人调整。'],
-  ['skill_changed', '分析期间 Skill 已变更，请重新发起分析。'],
-  ['log_integrity_failed', '日志校验失败，请重新提交问题和日志。'],
-  ['context_limit', '分析内容超过模型上下文限制，请缩小日志范围后重试。'],
-  ['timeout', '分析超时，请稍后重试。'],
-  ['resource_unavailable', '分析所需资源不可用，请联系负责人检查。'],
-])
 
 const isActive = (analysis?: Analysis | null) => analysis?.state === 'queued' || analysis?.state === 'running'
 
@@ -72,6 +61,7 @@ export default function GuestIssues({ projects }: { projects: Project[] }) {
   const [list, setList] = useState<IssueList | null>(null)
   const [page, setPage] = useState(0)
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
   const moduleRequest = useRef<AbortController | null>(null)
   const submission = useRef<{key:string; project:string; module:string; description:string; log:File | null} | null>(null)
@@ -153,7 +143,7 @@ export default function GuestIssues({ projects }: { projects: Project[] }) {
       submission.current = null
       setModule(''); setDescription(''); setLog(null); setFileKey(value => value + 1); setDialogOpen(false); setMessage('问题已提交。')
       if (page === 0) await loadIssues()
-      else { setList(null); setPage(0) }
+      else { setList(null); setSelectedId(null); setPage(0) }
     } catch (error) { setMessage(error instanceof TypeError ? '网络异常，提交结果未知，请直接重试。' : (error as Error).message) }
     finally { submitting.current = false; setBusy(false) }
   }
@@ -181,15 +171,14 @@ export default function GuestIssues({ projects }: { projects: Project[] }) {
     {listError && <p role="status">{listError}</p>}
     {!list && !listError && <p role="status">正在加载问题…</p>}
     {list && list.items.length === 0 && <p>暂无问题。</p>}
-    {list?.items.map(issue => <article className="issue-list-item" key={issue.id}><h3>{issue.project_name || issue.project_id || '未知项目'} · {issue.module || issue.title || '未填写模块'}</h3>
-      <p>{issue.description || '未填写问题现象'}</p><p>日志：{issue.log_filename || '无'} · 状态：{issueStateLabels[issue.state ?? ''] ?? '未知'}</p>
-      {issue.analysis && <><p>分析状态：{issue.analysis.state === 'queued' ? '排队中' : issue.analysis.state === 'running' ? '分析中' : issue.analysis.state === 'failed' ? '分析失败' : issue.analysis.state === 'completed' ? '分析完成' : issue.analysis.state}</p>
-        {issue.analysis.report && <pre>{issue.analysis.report}</pre>}{issue.analysis.state === 'failed' && <p>失败原因：{(issue.analysis.reason && analysisReasons.get(issue.analysis.reason)) || '分析失败，请联系负责人检查后重试。'}</p>}</>}
-      {!issue.analysis && <p>分析状态：未开始</p>}
+    {list && list.items.length > 0 && <IssueListTable label="共享问题列表" items={list.items.map(issue=>({...issue, analysis_state:issue.analysis?.state}))} selectedId={selectedId} onSelect={id=>setSelectedId(current=>current === id ? null : id)} renderDetails={issue=><div className="issue-detail"><h3>问题详情</h3>
+      <p className="issue-description">{issue.description || '未填写问题现象'}</p><p>日志：{issue.log_filename || '无'}</p>
+      <p>分析状态：{analysisLabel(issue.analysis?.state)}</p>
+      {issue.analysis?.report && <pre>{issue.analysis.report}</pre>}{issue.analysis?.state === 'failed' && <p>失败原因：{analysisFailureMessage(issue.analysis.reason)}</p>}
       {!issue.log_filename && <p>未上传日志，分析将基于问题描述和可用资料。</p>}
-      <button type="button" className="secondary" disabled={analyzing !== null || isActive(issue.analysis)} onClick={()=>void analyze(issue.id)}>分析问题</button>
-      {issue.analysis && <AnalysisHistory issueId={issue.id} />}
-    </article>)}
-    <div className="actions"><button type="button" className="secondary" disabled={page === 0 || busy || analyzing !== null} onClick={()=>{setList(null); setPage(value => value - 1)}}>上一页</button><span>第 {page + 1} 页</span><button type="button" className="secondary" disabled={!list?.has_more || busy || analyzing !== null} onClick={()=>{setList(null); setPage(value => value + 1)}}>下一页</button></div>
+      <div className="actions"><button type="button" className="secondary" disabled={analyzing !== null || isActive(issue.analysis)} onClick={()=>void analyze(issue.id)}>分析问题</button>
+      {issue.analysis && <AnalysisHistory issueId={issue.id} />}</div>
+    </div>} />}
+    <div className="actions"><button type="button" className="secondary" disabled={page === 0 || busy || analyzing !== null} onClick={()=>{setList(null); setSelectedId(null); setPage(value => value - 1)}}>上一页</button><span>第 {page + 1} 页</span><button type="button" className="secondary" disabled={!list?.has_more || busy || analyzing !== null} onClick={()=>{setList(null); setSelectedId(null); setPage(value => value + 1)}}>下一页</button></div>
   </section>
 }

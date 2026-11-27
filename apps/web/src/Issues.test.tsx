@@ -6,6 +6,48 @@ import OwnerIssues from './OwnerIssues'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
+it('shows guest issues as a summary list and reveals details only when selected', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[{id:'i1',project_name:'项目一',module:'通信',description:'连接失败\n完整排查细节',log_filename:'a.log',state:'new',analysis:{state:'completed',report:'完整分析报告'}}],has_more:false}))))
+  render(<GuestIssues projects={[]} />)
+  expect(await screen.findByRole('table',{name:'共享问题列表'})).toBeTruthy()
+  expect(screen.getByText('通信')).toBeTruthy()
+  expect(screen.getByText('分析完成')).toBeTruthy()
+  expect(screen.queryByText('完整分析报告')).toBeNull()
+  expect(screen.queryByText(/完整排查细节/)).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'查看问题：连接失败'}))
+  expect(screen.getByText('完整分析报告')).toBeTruthy()
+  expect(screen.getByText(/完整排查细节/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button',{name:'查看问题：连接失败'}))
+  expect(screen.queryByText('完整分析报告')).toBeNull()
+})
+
+it('loads the owner list on entry and opens issue actions only on selection', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[{id:'i1',project_name:'项目一',module:'通信',title:'连接失败',description:'完整详情',state:'new',version:1,analysis_state:'running',analysis:{state:'running',report:'分析记录'}}],has_more:false}))))
+  render(<OwnerIssues csrf="token" />)
+  expect(await screen.findByRole('table',{name:'负责人问题列表'})).toBeTruthy()
+  expect(screen.getByText('通信')).toBeTruthy()
+  expect(screen.getByText('分析中')).toBeTruthy()
+  expect(screen.queryByText('完整详情')).toBeNull()
+  expect(screen.queryByText('分析记录')).toBeNull()
+  expect(screen.queryByLabelText('处理说明')).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'查看问题：连接失败'}))
+  expect(screen.getByText('完整详情')).toBeTruthy()
+  expect(screen.getByText('分析记录')).toBeTruthy()
+  expect(screen.getByLabelText('处理说明')).toBeTruthy()
+})
+
+it('refreshes owner analysis status without losing the open details or draft reason', async () => {
+  const issue = {id:'i1',project_name:'项目一',title:'故障',description:'描述',state:'new',version:1,analysis_state:'running'}
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[issue],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[{...issue,analysis_state:'completed',analysis:{state:'completed',report:'完成报告'}}],has_more:false}))))
+  render(<OwnerIssues csrf="token" />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：故障'}))
+  fireEvent.change(screen.getByLabelText('处理说明'),{target:{value:'尚未提交的说明'}})
+  expect(await screen.findByText('完成报告', {}, {timeout:5000})).toBeTruthy()
+  expect((screen.getByLabelText('处理说明') as HTMLInputElement).value).toBe('尚未提交的说明')
+})
+
 it('submits a visitor issue with an optional log and shows the shared list', async () => {
   const fetcher = vi.fn()
     .mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
@@ -69,6 +111,7 @@ it('queues analysis and displays the resulting report after polling', async () =
     .mockResolvedValueOnce(new Response(JSON.stringify({items:[{...issue,analysis:{state:'succeeded',report:'分析报告'}}],has_more:false})))
   vi.stubGlobal('fetch', fetcher)
   render(<GuestIssues projects={[]} />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：请求失败'}))
   fireEvent.click(await screen.findByRole('button',{name:'分析问题'}))
   expect(await screen.findByText('分析报告', {}, {timeout:5000})).toBeTruthy()
   expect(fetcher.mock.calls[1][0]).toBe('/api/guest/issues/i1/analyze')
@@ -80,20 +123,20 @@ it('lets the owner transition an issue with a reason and version', async () => {
     .mockResolvedValueOnce(new Response(JSON.stringify({id:'i1',state:'triaged',version:2})))
   vi.stubGlobal('fetch', fetcher)
   render(<OwnerIssues csrf="token" />)
-  fireEvent.click(screen.getByRole('button',{name:'加载问题'}))
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：接口异常'}))
   await screen.findByText('请求失败')
   fireEvent.change(screen.getByLabelText('处理说明'),{target:{value:'已完成分诊'}})
   fireEvent.click(screen.getByRole('button',{name:'标记已分诊'}))
   await screen.findByText('问题状态已更新。')
   expect(fetcher.mock.calls[1][0]).toBe('/api/issues/i1/transition')
   expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({state:'triaged',reason:'已完成分诊',expected_version:1})
-  expect(screen.getByText('项目一 · 已分诊')).toBeTruthy()
+  expect(screen.getByText('已分诊')).toBeTruthy()
 })
 
 it('shows analysis failures for older issues without optional fields', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[{id:'old',description:'旧问题',analysis:{state:'failed',reason:'日志无法读取'}}],has_more:false}))))
   render(<GuestIssues projects={[]} />)
-  expect(await screen.findByText('旧问题')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：旧问题'}))
   expect(screen.getByText('失败原因：分析失败，请联系负责人检查后重试。')).toBeTruthy()
   expect((screen.getByRole('button',{name:'分析问题'}) as HTMLButtonElement).disabled).toBe(false)
   expect(screen.getByText('未上传日志，分析将基于问题描述和可用资料。')).toBeTruthy()
@@ -107,6 +150,7 @@ it('keeps polling an active analysis after repeated list failures', async () => 
     .mockResolvedValueOnce(new Response('', {status:500}))
     .mockResolvedValueOnce(new Response(JSON.stringify({items:[{...issue,analysis:{state:'succeeded',report:'恢复后的报告'}}],has_more:false}))))
   render(<GuestIssues projects={[]} />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：待分析'}))
   expect(await screen.findByText('恢复后的报告', {}, {timeout:8000})).toBeTruthy()
 }, 10000)
 
@@ -143,6 +187,7 @@ it('explains the upload size limit', async () => {
 it('explains an analysis conflict', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'i1',description:'问题',log_filename:'app.log'}],has_more:false}))).mockResolvedValueOnce(new Response('', {status:409})))
   render(<GuestIssues projects={[]} />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：问题'}))
   fireEvent.click(await screen.findByRole('button',{name:'分析问题'}))
   expect(await screen.findByText('分析已在排队或运行中，请刷新列表。')).toBeTruthy()
 })
@@ -155,7 +200,7 @@ it('opens a dialog and submits an issue without a log', async () => {
   vi.stubGlobal('fetch', fetcher)
   render(<GuestIssues projects={[{id:'p1',name:'项目一'}]} />)
   expect(await screen.findByText('现有问题')).toBeTruthy()
-  expect(screen.getByText('分析状态：分析中')).toBeTruthy()
+  expect(screen.getByText('分析中')).toBeTruthy()
   fireEvent.click(screen.getByRole('button',{name:'登记问题'}))
   expect(screen.getByRole('dialog',{name:'登记问题'})).toBeTruthy()
   fireEvent.change(screen.getByLabelText('问题所属项目'),{target:{value:'p1'}})
@@ -199,8 +244,9 @@ it('explains analysis failures without exposing internal reason codes', async ()
   const reasons = ['model_not_configured', 'code_root_unavailable', 'skill_root_unavailable', 'log_integrity_failed', 'context_limit', 'timeout', 'resource_unavailable', 'unexpected_code']
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({items:reasons.map((reason, index) => ({id:String(index),description:`问题 ${index}`,analysis:{state:'failed',reason}})),has_more:false}))))
   render(<GuestIssues projects={[]} />)
-  expect(await screen.findByText('失败原因：分析模型未配置，请联系负责人配置模型。')).toBeTruthy()
-  for (const message of ['项目代码目录不可用，请联系负责人检查配置。', '技能目录不可用，请联系负责人检查配置。', '日志校验失败，请重新提交问题和日志。', '分析内容超过模型上下文限制，请缩小日志范围后重试。', '分析超时，请稍后重试。', '分析所需资源不可用，请联系负责人检查。', '分析失败，请联系负责人检查后重试。']) {
+  const messages = ['分析模型未配置，请联系负责人配置模型。', '项目代码目录不可用，请联系负责人检查配置。', '技能目录不可用，请联系负责人检查配置。', '日志校验失败，请重新提交问题和日志。', '分析内容超过模型上下文限制，请缩小日志范围后重试。', '分析超时，请稍后重试。', '分析所需资源不可用，请联系负责人检查。', '分析失败，请联系负责人检查后重试。']
+  for (const [index, message] of messages.entries()) {
+    fireEvent.click(await screen.findByRole('button',{name:`查看问题：问题 ${index}`}))
     expect(screen.getByText(`失败原因：${message}`)).toBeTruthy()
   }
   expect(screen.queryByText(/unexpected_code/)).toBeNull()
@@ -212,6 +258,7 @@ it('shows paginated analysis usage and unknown historical usage', async () => {
     .mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'a2',state:'completed',created_at:100,usage:{input:10,output:5,cache_read:2,cache_write:0,total:17}},{id:'a1',state:'failed',created_at:90,usage:null}],has_more:true})))
     .mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'a0',state:'completed',created_at:80,usage:null}],has_more:false}))))
   render(<GuestIssues projects={[]} />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：问题'}))
   fireEvent.click(await screen.findByRole('button',{name:'查看分析记录'}))
   expect(await screen.findByText(/总计 17/)).toBeTruthy()
   expect(screen.getByText('Token 用量：未知')).toBeTruthy()

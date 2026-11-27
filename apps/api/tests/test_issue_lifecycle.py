@@ -3,11 +3,34 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from workbench.app import create_app
 from workbench.audit import AuditEvent
+from workbench.issues.analysis_models import IssueAnalysis
+
+
+def test_issue_lists_include_module_analysis_status_and_creation_time(tmp_path):
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True, dev_users={'owner':'password'}, storage_root=tmp_path / 'objects')
+    headers = {'X-User-Id':'owner', 'X-Principal-Type':'human_session', 'X-CSRF-Token':'test'}
+    with TestClient(app) as owner, TestClient(app) as guest:
+        project = owner.post('/api/projects', headers=headers, json={'name':'项目'}).json()['id']
+        guest.post('/api/guest/session')
+        issue = guest.post('/api/guest/issues', files={'project_id':(None,project),'module':(None,'通信'),'description':(None,'连接失败')}).json()['id']
+        assert guest.post(f'/api/guest/issues/{issue}/analyze').status_code == 202
+        item = owner.get('/api/issues', headers=headers).json()['items'][0]
+        assert item['module'] == '通信' and item['analysis_state'] == 'queued' and item['created_at']
+        with Session(app.state.engine) as db, db.begin():
+            db.execute(update(IssueAnalysis).where(IssueAnalysis.issue_id == issue).values(state='completed', report='分析报告'))
+        item = owner.get('/api/issues', headers=headers).json()['items'][0]
+        assert item['analysis_state'] == 'completed' and item['analysis']['report'] == '分析报告'
+        guest_item = guest.get('/api/guest/issues').json()['items'][0]
+        assert guest_item['created_at'] and guest_item['analysis']['state'] == 'completed'
+        assert guest.post(f'/api/guest/issues/{issue}/analyze').status_code == 202
+        latest = owner.get('/api/issues', headers=headers).json()['items'][0]
+        assert latest['analysis_state'] == 'queued' and latest['analysis']['report'] is None
+        assert owner.get('/api/issues', headers={**headers,'X-User-Id':'other'}).json()['items'] == []
 
 
 def test_owner_can_move_reopen_and_close_issue_with_audited_versions(tmp_path, caplog):

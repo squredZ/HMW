@@ -229,6 +229,7 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
             return {'items':[{'id':issue.id, 'project_id':issue.project_id, 'project_name':name,
                               'module':detail.module if detail else attachment.module if attachment else '', 'description':issue.description,
                               'log_filename':attachment.filename if attachment else '', 'state':issue.state,
+                              'created_at':(issue.created_at if issue.created_at.tzinfo else issue.created_at.replace(tzinfo=timezone.utc)).isoformat(),
                               'analysis':latest.get(issue.id)} for issue, name, attachment, detail in rows[:limit]],
                     'has_more':len(rows) > limit}
 

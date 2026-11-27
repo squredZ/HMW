@@ -21,7 +21,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from workbench.audit import record_audit
 from workbench.logging_utils import log_event
-from workbench.issues.models import Issue
+from workbench.issues.models import Issue, IssueDetail
 from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis
 from workbench.issues.body_limit import IssueBodyLimit
 from workbench.db import Base
@@ -347,12 +347,24 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
         user = actor(request, x_user_id, x_principal_type, None)
         response.headers['Cache-Control'] = 'no-store'
         with Session(engine) as db:
-            rows = db.execute(select(Issue, Project.name).join(Project, Project.id == Issue.project_id)
+            latest_analysis_id = (select(IssueAnalysis.id).where(IssueAnalysis.issue_id == Issue.id)
+                                  .order_by(IssueAnalysis.created_at.desc(), IssueAnalysis.id.desc())
+                                  .limit(1).correlate(Issue).scalar_subquery())
+            rows = db.execute(select(Issue, Project.name, IssueDetail.module, IssueAttachment.module,
+                                     IssueAttachment.filename, IssueAnalysis)
+                              .join(Project, Project.id == Issue.project_id)
+                              .outerjoin(IssueDetail, IssueDetail.issue_id == Issue.id)
+                              .outerjoin(IssueAttachment, IssueAttachment.issue_id == Issue.id)
+                              .outerjoin(IssueAnalysis, IssueAnalysis.id == latest_analysis_id)
                               .where(Project.owner == user).order_by(Issue.created_at.desc(), Issue.id.desc())
                               .offset(offset).limit(limit + 1)).all()
             return {'items': [{'id':issue.id, 'project_id':issue.project_id, 'project_name':name,
                                'title':issue.title, 'description':issue.description, 'state':issue.state, 'version':issue.version,
-                               'created_at':issue.created_at.isoformat()} for issue, name in rows[:limit]],
+                               'module':module or attachment_module or '', 'log_filename':filename or '',
+                               'analysis_state':analysis.state if analysis else None,
+                               'analysis':{'state':analysis.state, 'report':analysis.report, 'reason':analysis.reason} if analysis else None,
+                               'created_at':(issue.created_at if issue.created_at.tzinfo else issue.created_at.replace(tzinfo=timezone.utc)).isoformat()}
+                              for issue, name, module, attachment_module, filename, analysis in rows[:limit]],
                     'has_more':len(rows) > limit}
 
     @app.post('/api/issues/{issue_id}/transition')
