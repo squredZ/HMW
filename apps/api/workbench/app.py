@@ -389,7 +389,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
                               .outerjoin(IssueDetail, IssueDetail.issue_id == Issue.id)
                               .outerjoin(IssueAttachment, IssueAttachment.issue_id == Issue.id)
                               .outerjoin(IssueAnalysis, IssueAnalysis.id == latest_analysis_id)
-                              .where(Project.owner == user).order_by(Issue.created_at.desc(), Issue.id.desc())
+                              .where(Project.owner == user, Issue.state != 'deleted').order_by(Issue.created_at.desc(), Issue.id.desc())
                               .offset(offset).limit(limit + 1)).all()
             return {'items': [{'id':issue.id, 'project_id':issue.project_id, 'project_name':name,
                                'title':issue.title, 'description':issue.description, 'state':issue.state, 'version':issue.version,
@@ -399,6 +399,34 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
                                'created_at':(issue.created_at if issue.created_at.tzinfo else issue.created_at.replace(tzinfo=timezone.utc)).isoformat()}
                               for issue, name, module, attachment_module, filename, analysis in rows[:limit]],
                     'has_more':len(rows) > limit}
+
+    @app.delete('/api/issues/{issue_id}', status_code=204)
+    def delete_issue(issue_id: str, request: Request, expected_version: int = Query(ge=1),
+                     x_user_id: str | None = Header(default=None), x_principal_type: str | None = Header(default=None),
+                     x_csrf_token: str | None = Header(default=None)):
+        user = actor(request, x_user_id, x_principal_type, x_csrf_token, True)
+        with Session(engine) as db, db.begin():
+            # Take a database write lock shared with analysis submission, including on SQLite.
+            locked = db.execute(update(Issue).where(Issue.id == issue_id, Issue.state != 'deleted',
+                                Issue.project_id.in_(select(Project.id).where(Project.owner == user)))
+                                .values(version=Issue.version)).rowcount
+            if not locked:
+                raise HTTPException(404, 'Not found')
+            issue = db.get(Issue, issue_id)
+            if issue.version != expected_version:
+                raise HTTPException(409, 'Version conflict')
+            if db.scalar(select(IssueAnalysis.id).where(IssueAnalysis.issue_id == issue_id,
+                         IssueAnalysis.state.in_(['queued', 'running'])).limit(1)):
+                raise HTTPException(409, 'Analysis is queued or running')
+            previous_state, project_id = issue.state, issue.project_id
+            issue.state = 'deleted'
+            issue.version += 1
+            record_audit(db, actor_id=user, action='issue.deleted', resource_id=issue_id,
+                         resource_version=issue.version, request_id=request.state.request_id,
+                         details={'project_id':project_id, 'previous_state':previous_state})
+        log_event(issue_logger, logging.INFO, 'issues', 'issue_deleted', request_id=request.state.request_id,
+                  project_id=project_id, issue_id=issue_id, version=expected_version + 1)
+        return Response(status_code=204)
 
     @app.post('/api/issues/{issue_id}/transition')
     def transition_issue(issue_id: str, payload: IssueTransitionInput, request: Request,

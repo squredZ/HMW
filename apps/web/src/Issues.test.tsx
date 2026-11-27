@@ -24,6 +24,31 @@ it('allows the owner to register a shared issue', async () => {
   expect(screen.getByRole('button',{name:'查看问题：连接失败'})).toBeTruthy()
 })
 
+it('asks for confirmation before deleting an issue', async () => {
+  const issue = {id:'i1',project_name:'项目一',module:'通信',title:'连接失败',description:'故障',state:'new',version:2}
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[issue],has_more:false})))
+    .mockResolvedValueOnce(new Response(null,{status:204}))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
+  vi.stubGlobal('fetch', fetcher)
+  render(<OwnerIssues csrf="token" />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：连接失败'}))
+  fireEvent.click(screen.getByRole('button',{name:'删除问题'}))
+  expect(screen.getByRole('dialog',{name:'删除问题'})).toBeTruthy()
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole('button',{name:'确认删除'}))
+  await screen.findByText('问题已删除。')
+  expect(fetcher.mock.calls[1][0]).toBe('/api/issues/i1?expected_version=2')
+  expect(fetcher.mock.calls[1][1].method).toBe('DELETE')
+})
+
+it('prevents deleting an issue while its analysis is queued', async () => {
+  const issue = {id:'i1',project_name:'项目一',title:'故障',description:'故障',state:'new',version:1,analysis_state:'queued'}
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[issue],has_more:false}))))
+  render(<OwnerIssues csrf="token" />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：故障'}))
+  expect((screen.getByRole('button',{name:'删除问题'}) as HTMLButtonElement).disabled).toBe(true)
+})
+
 it('shows guest issues as a summary list and reveals details only when selected', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[{id:'i1',project_name:'项目一',module:'通信',description:'连接失败\n完整排查细节',log_filename:'a.log',state:'new',analysis:{state:'completed',report:'完整分析报告'}}],has_more:false}))))
   render(<GuestIssues projects={[]} />)

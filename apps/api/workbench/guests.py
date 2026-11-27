@@ -18,7 +18,7 @@ from starlette.datastructures import UploadFile
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -215,7 +215,7 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
                               .join(Project, Project.id == Issue.project_id)
                               .outerjoin(IssueAttachment, IssueAttachment.issue_id == Issue.id)
                               .outerjoin(IssueDetail, IssueDetail.issue_id == Issue.id)
-                              .where(Project.owner == owner_id)
+                              .where(Project.owner == owner_id, Issue.state != 'deleted')
                               .order_by(Issue.created_at.desc(), Issue.id.desc()).offset(offset).limit(limit + 1)).all()
             ids = [issue.id for issue, _, _, _ in rows[:limit]]
             ranked = (select(IssueAnalysis.id,
@@ -244,7 +244,7 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
         with Session(engine) as db:
             exists = db.scalar(select(IssueAnalysis.id).join(Issue, Issue.id == IssueAnalysis.issue_id)
                                .join(Project, Project.id == Issue.project_id)
-                               .where(Issue.id == issue_id, IssueAnalysis.id == analysis_id, Project.owner == owner_id))
+                               .where(Issue.id == issue_id, IssueAnalysis.id == analysis_id, Project.owner == owner_id, Issue.state != 'deleted'))
             if not exists:
                 raise HTTPException(404, 'Not found')
             rows = db.scalars(select(IssueAnalysisEvent).where(IssueAnalysisEvent.analysis_id == analysis_id,
@@ -259,7 +259,7 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
             raise HTTPException(422, 'Invalid pagination')
         with Session(engine) as db:
             if not db.scalar(select(Issue.id).join(Project, Project.id == Issue.project_id)
-                             .where(Issue.id == issue_id, Project.owner == owner_id)):
+                             .where(Issue.id == issue_id, Project.owner == owner_id, Issue.state != 'deleted')):
                 raise HTTPException(404, 'Not found')
             rows = db.execute(select(IssueAnalysis, IssueAnalysisUsage.usage)
                               .outerjoin(IssueAnalysisUsage, IssueAnalysisUsage.analysis_id == IssueAnalysis.id)
@@ -276,6 +276,12 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
         job_id = str(uuid4())
         try:
             with Session(engine) as db, db.begin():
+                # Serialize with deletion before reading state or creating a queued run.
+                locked = db.execute(update(Issue).where(Issue.id == issue_id, Issue.state != 'deleted',
+                                    Issue.project_id.in_(select(Project.id).where(Project.owner == owner_id)))
+                                    .values(version=Issue.version)).rowcount
+                if not locked:
+                    raise HTTPException(404, 'Not found')
                 item = db.execute(select(Issue, IssueAttachment).join(Project, Project.id == Issue.project_id)
                                   .outerjoin(IssueAttachment, IssueAttachment.issue_id == Issue.id)
                                   .where(Issue.id == issue_id, Project.owner == owner_id)).first()
