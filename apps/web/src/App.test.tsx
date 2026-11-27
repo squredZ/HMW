@@ -5,6 +5,18 @@ import App from './App'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
+it('opens the task orchestration page after owner login', async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({csrf_token:'token'})))
+    .mockResolvedValueOnce(new Response('null')).mockResolvedValueOnce(new Response('[]'))
+  vi.stubGlobal('fetch', fetcher)
+  render(<App initialMode="owner" />)
+  fireEvent.change(screen.getByLabelText('账号'), {target:{value:'owner'}})
+  fireEvent.change(screen.getByLabelText('密码'), {target:{value:'password'}})
+  fireEvent.click(screen.getByRole('button',{name:'登录'}))
+  fireEvent.click(await screen.findByRole('button',{name:'任务编排'}))
+  expect(screen.getByLabelText('编排项目')).toBeTruthy()
+})
+
 describe('personal status', () => {
   it('signs in, saves a draft, and publishes the version returned by the server', async () => {
     const fetcher = vi.fn()
