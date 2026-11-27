@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from workbench.audit import record_audit
 from workbench.logging_utils import log_event
 from workbench.issues.models import Issue, IssueDetail, IssueSubmission
-from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis, IssueAnalysisEvent, IssueAnalysisUsage
+from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis, IssueAnalysisEvent, IssueAnalysisUsage, IssueContentRevision, IssueAnalysisContent
 from workbench.knowledge.models import GuestPublication, KnowledgeVersion, SourceVersion, SourceModule, ProjectSkill
 from workbench.knowledge.modules import PUBLIC_MODULE
 from workbench.knowledge.source_access import verified_download
@@ -221,7 +221,10 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
             ranked = (select(IssueAnalysis.id,
                              func.row_number().over(partition_by=IssueAnalysis.issue_id,
                                                     order_by=(IssueAnalysis.created_at.desc(), IssueAnalysis.id.desc())).label('position'))
-                      .where(IssueAnalysis.issue_id.in_(ids)).subquery())
+                      .outerjoin(IssueAnalysisContent, IssueAnalysisContent.analysis_id == IssueAnalysis.id)
+                      .outerjoin(IssueContentRevision, IssueContentRevision.issue_id == IssueAnalysis.issue_id)
+                      .where(IssueAnalysis.issue_id.in_(ids),
+                             func.coalesce(IssueAnalysisContent.revision, '') == func.coalesce(IssueContentRevision.revision, '')).subquery())
             analyses = db.execute(select(IssueAnalysis, IssueAnalysisUsage.usage)
                                   .join(ranked, ranked.c.id == IssueAnalysis.id)
                                   .outerjoin(IssueAnalysisUsage, IssueAnalysisUsage.analysis_id == IssueAnalysis.id)
@@ -261,13 +264,16 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
             if not db.scalar(select(Issue.id).join(Project, Project.id == Issue.project_id)
                              .where(Issue.id == issue_id, Project.owner == owner_id, Issue.state != 'deleted')):
                 raise HTTPException(404, 'Not found')
-            rows = db.execute(select(IssueAnalysis, IssueAnalysisUsage.usage)
+            rows = db.execute(select(IssueAnalysis, IssueAnalysisUsage.usage,
+                                     (func.coalesce(IssueAnalysisContent.revision, '') == func.coalesce(IssueContentRevision.revision, '')).label('is_current'))
                               .outerjoin(IssueAnalysisUsage, IssueAnalysisUsage.analysis_id == IssueAnalysis.id)
+                              .outerjoin(IssueAnalysisContent, IssueAnalysisContent.analysis_id == IssueAnalysis.id)
+                              .outerjoin(IssueContentRevision, IssueContentRevision.issue_id == IssueAnalysis.issue_id)
                               .where(IssueAnalysis.issue_id == issue_id)
                               .order_by(IssueAnalysis.created_at.desc(), IssueAnalysis.id.desc())
                               .offset(offset).limit(limit + 1)).all()
             return {'items':[{'id':run.id, 'state':run.state, 'report':run.report, 'reason':run.reason,
-                              'created_at':run.created_at, 'usage':usage} for run, usage in rows[:limit]],
+                              'created_at':run.created_at, 'usage':usage, 'is_current':is_current} for run, usage, is_current in rows[:limit]],
                     'has_more':len(rows) > limit}
 
     @app.post('/api/guest/issues/{issue_id}/analyze', status_code=202)
@@ -290,6 +296,8 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
                 project_id = item[0].project_id
                 db.add(IssueAnalysis(id=job_id, issue_id=issue_id, state='queued',
                                      created_at=datetime.now(timezone.utc).timestamp()))
+                revision = db.get(IssueContentRevision, issue_id)
+                db.add(IssueAnalysisContent(analysis_id=job_id, revision=revision.revision if revision else ''))
                 record_audit(db, actor_id=visitor_id, action='issue.analysis.requested', resource_id=issue_id,
                              request_id=request.state.request_id, details={'analysis_id':job_id})
         except IntegrityError as exc:

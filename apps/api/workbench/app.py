@@ -14,7 +14,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import JSON, DateTime, Integer, String, create_engine, select, update
+from sqlalchemy import JSON, DateTime, Integer, String, create_engine, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
@@ -22,7 +22,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from workbench.audit import record_audit
 from workbench.logging_utils import log_event
 from workbench.issues.models import Issue, IssueDetail
-from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis
+from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis, IssueContentRevision, IssueAnalysisContent
 from workbench.issues.body_limit import IssueBodyLimit
 from workbench.db import Base
 from workbench.request_logging import install_request_logging
@@ -118,6 +118,13 @@ class OwnerIssueInput(BaseModel):
     description: str = Field(min_length=1, max_length=10000)
 
 
+class OwnerIssueUpdate(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    module: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=10000)
+    expected_version: int = Field(ge=1)
+
+
 ISSUE_TRANSITIONS = {
     'new': {'needs_info', 'triaged'},
     'needs_info': {'triaged'},
@@ -144,6 +151,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
     app.add_middleware(IssueBodyLimit, max_bytes=10 * 1024 * 1024 + 128 * 1024)
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/guest/tasks')
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues')
+    app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues/', method='PUT', prefix=True)
     app.add_middleware(UploadLimitMiddleware, max_body_bytes=max_file_bytes * max_batch_files + 1024 * 1024)
     install_request_logging(app)
     sessions = SessionStore()
@@ -380,7 +388,11 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
         user = actor(request, x_user_id, x_principal_type, None)
         response.headers['Cache-Control'] = 'no-store'
         with Session(engine) as db:
-            latest_analysis_id = (select(IssueAnalysis.id).where(IssueAnalysis.issue_id == Issue.id)
+            latest_analysis_id = (select(IssueAnalysis.id)
+                                  .outerjoin(IssueAnalysisContent, IssueAnalysisContent.analysis_id == IssueAnalysis.id)
+                                  .outerjoin(IssueContentRevision, IssueContentRevision.issue_id == IssueAnalysis.issue_id)
+                                  .where(IssueAnalysis.issue_id == Issue.id,
+                                         func.coalesce(IssueAnalysisContent.revision, '') == func.coalesce(IssueContentRevision.revision, ''))
                                   .order_by(IssueAnalysis.created_at.desc(), IssueAnalysis.id.desc())
                                   .limit(1).correlate(Issue).scalar_subquery())
             rows = db.execute(select(Issue, Project.name, IssueDetail.module, IssueAttachment.module,
@@ -399,6 +411,47 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
                                'created_at':(issue.created_at if issue.created_at.tzinfo else issue.created_at.replace(tzinfo=timezone.utc)).isoformat()}
                               for issue, name, module, attachment_module, filename, analysis in rows[:limit]],
                     'has_more':len(rows) > limit}
+
+    @app.put('/api/issues/{issue_id}')
+    def update_issue(issue_id: str, payload: OwnerIssueUpdate, request: Request,
+                     x_user_id: str | None = Header(default=None), x_principal_type: str | None = Header(default=None),
+                     x_csrf_token: str | None = Header(default=None)):
+        user = actor(request, x_user_id, x_principal_type, x_csrf_token, True)
+        try:
+            module = module_name(payload.module)
+        except ValueError as exc:
+            raise HTTPException(422, 'Invalid module') from exc
+        with Session(engine) as db, db.begin():
+            locked = db.execute(update(Issue).where(Issue.id == issue_id, Issue.state != 'deleted',
+                                Issue.project_id.in_(select(Project.id).where(Project.owner == user)))
+                                .values(version=Issue.version)).rowcount
+            if not locked:
+                raise HTTPException(404, 'Not found')
+            issue = db.get(Issue, issue_id)
+            if issue.version != payload.expected_version:
+                raise HTTPException(409, 'Version conflict')
+            if db.scalar(select(IssueAnalysis.id).where(IssueAnalysis.issue_id == issue_id,
+                         IssueAnalysis.state.in_(['queued', 'running'])).limit(1)):
+                raise HTTPException(409, 'Analysis is queued or running')
+            issue.description = payload.description
+            issue.title = payload.description.splitlines()[0][:200]
+            issue.version += 1
+            detail = db.get(IssueDetail, issue_id)
+            if detail is None:
+                db.add(IssueDetail(issue_id=issue_id, module=module))
+            else:
+                detail.module = module
+            current = db.get(IssueContentRevision, issue_id)
+            if current is None:
+                db.add(IssueContentRevision(issue_id=issue_id, revision=str(uuid4())))
+            else:
+                current.revision = str(uuid4())
+            project_id, version = issue.project_id, issue.version
+            record_audit(db, actor_id=user, action='issue.updated', resource_id=issue_id,
+                         resource_version=version, request_id=request.state.request_id, details={'project_id':project_id})
+        log_event(issue_logger, logging.INFO, 'issues', 'issue_updated', request_id=request.state.request_id,
+                  project_id=project_id, issue_id=issue_id, version=version)
+        return {'id':issue_id, 'version':version}
 
     @app.delete('/api/issues/{issue_id}', status_code=204)
     def delete_issue(issue_id: str, request: Request, expected_version: int = Query(ge=1),

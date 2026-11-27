@@ -1,16 +1,20 @@
-"""Bound the visitor issue request before JSON parsing, including chunked bodies."""
+"""Bound configured request bodies before parsing, including chunked bodies."""
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 class IssueBodyLimit:
-    def __init__(self, app: ASGIApp, max_bytes: int = 256 * 1024, path: str = '/api/guest/issues'):
+    def __init__(self, app: ASGIApp, max_bytes: int = 256 * 1024, path: str = '/api/guest/issues',
+                 method: str = 'POST', prefix: bool = False):
         self.app = app
         self.max_bytes = max_bytes
         self.path = path
+        self.method = method
+        self.prefix = prefix
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope['type'] != 'http' or scope['method'] != 'POST' or scope['path'] != self.path:
+        matches_path = scope.get('path', '').startswith(self.path) if self.prefix else scope.get('path') == self.path
+        if scope['type'] != 'http' or scope['method'] != self.method or not matches_path:
             await self.app(scope, receive, send)
             return
         chunks = bytearray()

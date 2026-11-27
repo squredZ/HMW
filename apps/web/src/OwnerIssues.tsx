@@ -3,6 +3,7 @@ import { analysisFailureMessage, issueActions } from './issueStates'
 import IssueListTable, { analysisLabel } from './IssueListTable'
 import OwnerIssueCreate from './OwnerIssueCreate'
 import OwnerIssueDelete from './OwnerIssueDelete'
+import OwnerIssueEdit from './OwnerIssueEdit'
 
 type Issue = { id: string; project_name: string; module?:string; title: string; description: string; state: string; version: number; created_at?:string; analysis_state?:string | null; log_filename?:string; analysis?:{state:string; report?:string | null; reason?:string | null} | null }
 
@@ -63,7 +64,7 @@ export default function OwnerIssues({ csrf, projects = [] }: { csrf: string; pro
     {loaded && items.length === 0 && <p>暂无问题。</p>}
     {items.length > 0 && <IssueListTable label="负责人问题列表" items={items} selectedId={selectedId} onSelect={id=>setSelectedId(current=>current === id ? null : id)} renderDetails={item=><div className="issue-detail"><h3>问题详情</h3><p className="issue-description">{item.description}</p><p>日志：{item.log_filename || '无'}</p><p>分析状态：{analysisLabel(item.analysis_state)}</p>
       {item.analysis?.report && <pre>{item.analysis.report}</pre>}{item.analysis?.state === 'failed' && <p>失败原因：{analysisFailureMessage(item.analysis.reason)}</p>}
-      <OwnerIssueDelete id={item.id} version={item.version} csrf={csrf} disabled={busy || item.analysis_state === 'queued' || item.analysis_state === 'running'} onDeleted={()=>{void load();setMessage('问题已删除。')}} />
+      <div className="actions"><OwnerIssueEdit issue={item} csrf={csrf} disabled={busy || item.analysis_state === 'queued' || item.analysis_state === 'running'} onSaved={()=>{void load();setMessage('问题已更新。')}} /><OwnerIssueDelete id={item.id} version={item.version} csrf={csrf} disabled={busy || item.analysis_state === 'queued' || item.analysis_state === 'running'} onDeleted={()=>{void load();setMessage('问题已删除。')}} /></div>
       {(issueActions[item.state] ?? []).length > 0 && <><label>处理说明<input value={reasons[item.id] ?? ''} maxLength={500} disabled={busy} onChange={event=>setReasons(current=>({...current,[item.id]:event.target.value}))} /></label>
         <div className="actions">{issueActions[item.state].map(action=><button key={action.state} type="button" className="secondary" disabled={busy || !reasons[item.id]?.trim()} onClick={()=>void transition(item, action.state)}>{action.label}</button>)}</div></>}
     </div>} />}

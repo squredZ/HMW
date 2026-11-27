@@ -49,6 +49,33 @@ it('prevents deleting an issue while its analysis is queued', async () => {
   expect((screen.getByRole('button',{name:'删除问题'}) as HTMLButtonElement).disabled).toBe(true)
 })
 
+it('edits an issue with its current version', async () => {
+  const issue = {id:'i1',project_name:'项目一',module:'旧模块',title:'旧现象',description:'旧现象',state:'new',version:1}
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[issue],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({id:'i1',version:2})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[{...issue,module:'新模块',title:'新现象',description:'新现象',version:2}],has_more:false})))
+  vi.stubGlobal('fetch',fetcher)
+  render(<OwnerIssues csrf="token" />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：旧现象'}))
+  fireEvent.click(screen.getByRole('button',{name:'编辑问题'}))
+  fireEvent.change(screen.getByLabelText('功能模块'),{target:{value:'新模块'}})
+  fireEvent.change(screen.getByLabelText('问题现象'),{target:{value:'新现象'}})
+  fireEvent.click(screen.getByRole('button',{name:'保存修改'}))
+  await screen.findByText('问题已更新。')
+  expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({module:'新模块',description:'新现象',expected_version:1})
+})
+
+it('shows historical reports after issue content changes', async () => {
+  const fetcher=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'i1',project_name:'项目一',module:'通信',description:'新现象',state:'new',analysis:null}],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'old',state:'completed',created_at:1,report:'旧报告',usage:null,is_current:false}],has_more:false})))
+  vi.stubGlobal('fetch',fetcher)
+  render(<GuestIssues projects={[]} />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：新现象'}))
+  fireEvent.click(screen.getByRole('button',{name:'查看分析记录'}))
+  expect(await screen.findByText(/修改前的历史报告/)).toBeTruthy()
+  expect(screen.getByText('旧报告')).toBeTruthy()
+})
+
 it('shows guest issues as a summary list and reveals details only when selected', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[{id:'i1',project_name:'项目一',module:'通信',description:'连接失败\n完整排查细节',log_filename:'a.log',state:'new',analysis:{state:'completed',report:'完整分析报告'}}],has_more:false}))))
   render(<GuestIssues projects={[]} />)

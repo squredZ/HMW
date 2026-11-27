@@ -43,3 +43,17 @@ class IssueAnalysisEvent(Base):
     type: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
     details: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class IssueContentRevision(Base):
+    """Current issue content identity; absence represents the legacy revision."""
+    __tablename__ = 'issue_content_revisions'
+    issue_id: Mapped[str] = mapped_column(ForeignKey('issues.id'), primary_key=True)
+    revision: Mapped[str] = mapped_column(String(36), nullable=False)
+
+
+class IssueAnalysisContent(Base):
+    """Content identity captured when an analysis was queued."""
+    __tablename__ = 'issue_analysis_content'
+    analysis_id: Mapped[str] = mapped_column(ForeignKey('issue_analyses.id'), primary_key=True)
+    revision: Mapped[str] = mapped_column(String(36), nullable=False)
