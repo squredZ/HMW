@@ -13,12 +13,31 @@ from urllib.parse import urlsplit
 from workbench.logging_utils import log_event
 
 tool_logger = logging.getLogger('workbench.agent_tools')
+TASK_TOOLS = frozenset({'list_resources', 'read_resource', 'run_command', 'list_knowledge', 'read_knowledge'})
 
 
 class AgentError(Exception):
     def __init__(self, reason: str):
         self.reason = reason
         super().__init__(reason)
+
+
+class RestrictedTools:
+    """A per-run view that cannot change another run's tool policy."""
+    def __init__(self, delegate, allowed_tools):
+        self._delegate = delegate
+        self.allowed_tools = allowed_tools
+
+    def __getattr__(self, name):
+        return getattr(self._delegate, name)
+
+    @property
+    def token_usage(self):
+        return getattr(self._delegate, 'token_usage', None)
+
+    @token_usage.setter
+    def token_usage(self, value):
+        self._delegate.token_usage = value
 
 
 def validate_answer(value: object, count: int, max_answer_chars: int = 4000) -> dict:
@@ -207,6 +226,27 @@ class ReadonlyPiAgent:
         finally:
             self._slots.release()
 
+    def run_task(self, question: str, library, *, prompt: str, tool_names: list[str]) -> dict:
+        if (not isinstance(tool_names, list) or any(not isinstance(name, str) or name not in TASK_TOOLS for name in tool_names)
+                or len(tool_names) != len(set(tool_names))):
+            raise AgentError('invalid_tool')
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 8000 or not isinstance(question, str):
+            raise AgentError('input_limit')
+        if not self._slots.acquire(blocking=False):
+            raise AgentError('busy')
+        try:
+            node = shutil.which('node')
+            if not node:
+                raise AgentError('runtime_unavailable')
+            tools = RestrictedTools(library, frozenset(tool_names))
+            payload = {'question':f'任务说明：\n{prompt}\n\n任务输入：\n{question}',
+                       'tool_names':tool_names, 'settings':self._settings}
+            return run_tool_process([node, '--max-old-space-size=128', str(self._script.with_name('analysis.mjs'))],
+                                    payload, self._agent_environment(), tools,
+                                    timeout=self._settings['timeout_seconds'], lock_fd=getattr(tools, 'lock_fd', None))
+        finally:
+            self._slots.release()
+
 
 def load_agent(config_path: Path | None) -> ReadonlyPiAgent | None:
     if config_path is None:
@@ -332,14 +372,23 @@ def run_tool_process(command: list[str], payload: dict, env: dict, library, *, t
                 if calls > 30:
                     raise ValueError()
                 name, args = message.get('name'), message['args']
+                allowed_tools = getattr(library, 'allowed_tools', None)
+                if not isinstance(name, str) or (allowed_tools is not None and name not in allowed_tools):
+                    raise ValueError('tool unavailable')
                 if name in ('list_resources', 'read_resource') and hasattr(library, name) and set(args) == {'kind', 'path', 'offset'}:
                     result = getattr(library, name)(args['kind'], args['path'], args['offset'])
                 elif name == 'run_command' and hasattr(library, name) and set(args) == {'command', 'args'}:
                     result = library.run_command(args['command'], args['args'])
                 elif name == 'list_knowledge' and set(args) == {'offset'}:
-                    result = library.list_documents(args['offset'])
+                    knowledge = library.library if hasattr(library, 'list_resources') else library
+                    if knowledge is None:
+                        raise ValueError('resource unavailable')
+                    result = knowledge.list_documents(args['offset'])
                 elif name == 'read_knowledge' and set(args) == {'id', 'offset'}:
-                    result = library.read_document(args['id'], args['offset'])
+                    knowledge = library.library if hasattr(library, 'list_resources') else library
+                    if knowledge is None:
+                        raise ValueError('resource unavailable')
+                    result = knowledge.read_document(args['id'], args['offset'])
                 else:
                     raise ValueError()
                 response = {'result':result}

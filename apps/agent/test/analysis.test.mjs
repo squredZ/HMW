@@ -17,6 +17,18 @@ test('analysis agent invokes host read tools', async () => {
   assert.equal(result.answer,'ok')
 })
 
+test('analysis runtime exposes only tools selected for a task', async () => {
+  const faux = fauxProvider(), models = createModels(); models.setProvider(faux.provider)
+  faux.setResponses([fauxAssistantMessage('{"answer":"ok","citations":[]}')])
+  let context
+  await runAnalysisAgent({question:'检查', tool_names:['read_knowledge']}, faux.getModel(), (model, value, options) => {
+    context = JSON.stringify(value)
+    return models.streamSimple(model, value, options)
+  }, () => 'key', async () => ({}))
+  assert.match(context, /read_knowledge/)
+  assert.doesNotMatch(context, /read_resource|run_command/)
+})
+
 test('requests JSON output and accepts an uncited analysis report', async () => {
   const faux = fauxProvider()
   const models = createModels()

@@ -1,10 +1,10 @@
 """Project-scoped, read-only knowledge tools for a single question."""
 from fastapi import HTTPException
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, true
 from sqlalchemy.orm import Session
 
 from workbench.knowledge.models import GuestPublication, KnowledgeVersion, SourceVersion, SourceModule
-from workbench.knowledge.modules import PUBLIC_MODULE
+from workbench.knowledge.modules import PUBLIC_MODULE, module_name
 from workbench.projects.models import Project
 from workbench.questions.retrieval import _locator, _source_valid
 
@@ -14,23 +14,32 @@ class ProjectLibrary:
     READ_SIZE = 3000
     MAX_READS = 12
 
-    def __init__(self, engine, owner_id, project_id, root, max_source_bytes):
+    def __init__(self, engine, owner_id, project_id, root, max_source_bytes, *, allowed_modules=None):
         self.engine, self.owner_id, self.project_id = engine, owner_id, project_id
         self.root, self.max_source_bytes = root, max_source_bytes
+        if allowed_modules is not None and (not isinstance(allowed_modules, (list, tuple)) or len(allowed_modules) > 50
+                                            or any(not isinstance(value, str) for value in allowed_modules)):
+            raise ValueError('invalid module policy')
+        self.allowed_modules = None if allowed_modules is None else tuple(module_name(value) for value in allowed_modules)
         self.evidence = []
         self.listed_ids = set()
         with Session(engine) as db:
             if not db.scalar(select(Project.id).where(Project.id == project_id, Project.owner == owner_id)):
                 raise HTTPException(404, 'Not found')
 
+    def _module_filter(self):
+        # None preserves the existing unrestricted behavior; an empty list denies all knowledge.
+        return true() if self.allowed_modules is None else func.coalesce(SourceModule.module, PUBLIC_MODULE).in_(self.allowed_modules)
+
     def _query(self):
         shared = exists(select(GuestPublication.version_id).where(GuestPublication.version_id == KnowledgeVersion.id))
         return (select(KnowledgeVersion, SourceVersion, shared.label('guest_visible'))
                 .join(SourceVersion, SourceVersion.id == KnowledgeVersion.source_id)
+                .outerjoin(SourceModule, SourceModule.source_id == SourceVersion.id)
                 .join(Project, Project.id == KnowledgeVersion.project_id)
                 .where(Project.id == self.project_id, Project.owner == self.owner_id,
                        KnowledgeVersion.project_id == self.project_id,
-                       SourceVersion.project_id == self.project_id, KnowledgeVersion.state == 'published'))
+                       SourceVersion.project_id == self.project_id, KnowledgeVersion.state == 'published', self._module_filter()))
 
     def list_documents(self, offset=0):
         if type(offset) is not int or not 0 <= offset <= 100000:
@@ -41,7 +50,7 @@ class ProjectLibrary:
                               .outerjoin(SourceModule, SourceModule.source_id == SourceVersion.id)
                               .join(Project, Project.id == KnowledgeVersion.project_id)
                               .where(Project.id == self.project_id, Project.owner == self.owner_id,
-                                     SourceVersion.project_id == self.project_id, KnowledgeVersion.state == 'published')
+                                     SourceVersion.project_id == self.project_id, KnowledgeVersion.state == 'published', self._module_filter())
                               .order_by(KnowledgeVersion.id).offset(offset).limit(self.PAGE_SIZE + 1)).all()
             self.listed_ids.update(row[0] for row in rows[:self.PAGE_SIZE])
             return {'documents': [{'id': row[0], 'name': row[1], 'characters': row[2], 'module':row[3] or PUBLIC_MODULE} for row in rows[:self.PAGE_SIZE]],
@@ -104,9 +113,10 @@ class ProjectLibrary:
             current = set(db.scalars(select(KnowledgeVersion.id)
                           .join(Project, Project.id == KnowledgeVersion.project_id)
                           .join(SourceVersion, SourceVersion.id == KnowledgeVersion.source_id)
+                          .outerjoin(SourceModule, SourceModule.source_id == SourceVersion.id)
                           .where(KnowledgeVersion.id.in_(self.listed_ids), Project.owner == self.owner_id,
                                  Project.id == self.project_id, SourceVersion.project_id == self.project_id,
-                                 KnowledgeVersion.state == 'published')))
+                                 KnowledgeVersion.state == 'published', self._module_filter())))
         if current != self.listed_ids:
             raise HTTPException(409, 'Knowledge availability changed; retry')
 
