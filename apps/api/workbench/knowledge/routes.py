@@ -1,5 +1,6 @@
 """Authorized text imports, knowledge previews, publication and source downloads."""
 import hashlib
+import json
 import logging
 import os
 from datetime import datetime, timezone
@@ -43,6 +44,15 @@ class SkillInput(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
 
 
+class SkillUpdate(SkillInput):
+    expected_revision: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+def skill_revision(name: str, module: str, content: str) -> str:
+    values = json.dumps([name, module, content], ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(values.encode('utf-8')).hexdigest()
+
+
 def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: Path,
                              max_file_bytes: int, max_batch_files: int) -> None:
     def project_access(db: Session, project_id: str, user: str, *, maintain: bool = False) -> None:
@@ -72,7 +82,8 @@ def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: P
             project_access(db, project_id, user, maintain=True)
             rows = db.scalars(select(ProjectSkill).where(ProjectSkill.project_id == project_id, ProjectSkill.active.is_(True))
                               .order_by(ProjectSkill.name, ProjectSkill.id).offset(offset).limit(limit + 1)).all()
-            return {'items':[{'id':row.id, 'name':row.name, 'module':row.module, 'content':row.content} for row in rows[:limit]],
+            return {'items':[{'id':row.id, 'name':row.name, 'module':row.module, 'content':row.content,
+                              'revision':skill_revision(row.name, row.module, row.content)} for row in rows[:limit]],
                     'has_more':len(rows) > limit}
 
     @app.post('/api/projects/{project_id}/skills', status_code=201)
@@ -97,6 +108,39 @@ def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: P
         log_event(logger, logging.INFO, 'skills', 'skill_created', request_id=request.state.request_id,
                   project_id=project_id, skill_id=skill_id)
         return {'id':skill_id, 'module':module, 'name':payload.name}
+
+    @app.put('/api/projects/{project_id}/skills/{skill_id}')
+    def update_skill(project_id: str, skill_id: str, payload: SkillUpdate, request: Request,
+                     x_user_id: str | None = Header(default=None), x_principal_type: str | None = Header(default=None),
+                     x_csrf_token: str | None = Header(default=None)):
+        user = actor(request, x_user_id, x_principal_type, x_csrf_token, True)
+        try:
+            module = module_name(payload.module)
+            key = module_key(module)
+        except ValueError as exc:
+            raise HTTPException(422, 'Invalid module') from exc
+        if len(payload.content.encode('utf-8')) > 24000:
+            raise HTTPException(422, 'Skill is too large')
+        with Session(engine) as db, db.begin():
+            project_access(db, project_id, user, maintain=True)
+            db.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
+            row = db.get(ProjectSkill, skill_id)
+            if row is None or row.project_id != project_id or not row.active:
+                raise HTTPException(404, 'Not found')
+            if skill_revision(row.name, row.module, row.content) != payload.expected_revision:
+                raise HTTPException(409, 'Skill changed')
+            changed = db.execute(update(ProjectSkill).where(ProjectSkill.id == skill_id, ProjectSkill.project_id == project_id,
+                                 ProjectSkill.active.is_(True), ProjectSkill.name == row.name,
+                                 ProjectSkill.module == row.module, ProjectSkill.content == row.content)
+                                 .values(name=payload.name, module=module, module_key=key, content=payload.content)).rowcount
+            if changed != 1:
+                raise HTTPException(409, 'Skill changed')
+            record_audit(db, actor_id=user, action='skill.updated', resource_id=skill_id,
+                         request_id=request.state.request_id, details={'project_id':project_id})
+        log_event(logger, logging.INFO, 'skills', 'skill_updated', request_id=request.state.request_id,
+                  project_id=project_id, skill_id=skill_id)
+        return {'id':skill_id, 'name':payload.name, 'module':module, 'content':payload.content,
+                'revision':skill_revision(payload.name, module, payload.content)}
 
     @app.delete('/api/projects/{project_id}/skills/{skill_id}')
     def retire_skill(project_id: str, skill_id: str, request: Request, x_user_id: str | None = Header(default=None),

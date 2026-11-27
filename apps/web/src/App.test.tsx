@@ -5,6 +5,20 @@ import App from './App'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
+it('opens skill management from its own navigation entry', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({csrf_token:'token'})))
+    .mockResolvedValueOnce(new Response('null')).mockResolvedValueOnce(new Response(JSON.stringify([{id:'p1',name:'项目一',role:'owner'}]))))
+  render(<App initialMode="owner" />)
+  fireEvent.change(screen.getByLabelText('账号'), {target:{value:'owner'}})
+  fireEvent.change(screen.getByLabelText('密码'), {target:{value:'password'}})
+  fireEvent.click(screen.getByRole('button',{name:'登录'}))
+  fireEvent.click(await screen.findByRole('button',{name:'Skill 管理'}))
+  expect(screen.getByRole('heading',{name:'录入与管理 Skill'})).toBeTruthy()
+  expect(screen.getByRole('button',{name:'项目一'})).toBeTruthy()
+  fireEvent.click(screen.getByRole('button',{name:'导入知识'}))
+  expect(screen.queryByRole('heading',{name:'录入与管理 Skill'})).toBeNull()
+})
+
 it('opens the task orchestration page after owner login', async () => {
   const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({csrf_token:'token'})))
     .mockResolvedValueOnce(new Response('null')).mockResolvedValueOnce(new Response('[]'))

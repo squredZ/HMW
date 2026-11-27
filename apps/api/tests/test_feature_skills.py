@@ -1,4 +1,5 @@
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 from workbench.app import create_app
@@ -7,6 +8,59 @@ from workbench.jobs.worker import process_one
 
 def headers(user='owner'):
     return {'X-User-ID':user, 'X-Principal-Type':'human_session', 'X-CSRF-Token':'test'}
+
+
+def test_skill_edit_requires_current_revision_and_preserves_project_isolation(tmp_path):
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True)
+    with TestClient(app) as client:
+        project = client.post('/api/projects', headers=headers(), json={'name':'项目'}).json()['id']
+        url = f'/api/projects/{project}/skills'
+        skill = client.post(url, headers=headers(), json={'name':'排查','module':'通信','content':'旧步骤'}).json()
+        current = client.get(url, headers=headers()).json()['items'][0]
+        body = {'name':'新版排查','module':'存储','content':'新步骤','expected_revision':current['revision']}
+        assert client.put(f'{url}/{skill["id"]}', headers=headers('other'), json=body).status_code == 404
+        updated = client.put(f'{url}/{skill["id"]}', headers=headers(), json=body)
+        assert updated.status_code == 200 and updated.json()['module'] == '存储'
+        assert updated.json()['revision'] != current['revision']
+        assert client.put(f'{url}/{skill["id"]}', headers=headers(), json=body).status_code == 409
+        assert client.get(url, headers=headers()).json()['items'][0]['content'] == '新步骤'
+
+
+def test_concurrent_skill_edits_reject_stale_update(tmp_path):
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True)
+    with TestClient(app) as client:
+        project = client.post('/api/projects', headers=headers(), json={'name':'项目'}).json()['id']
+        url = f'/api/projects/{project}/skills'
+        skill = client.post(url, headers=headers(), json={'name':'排查','module':'通信','content':'旧步骤'}).json()['id']
+        revision = client.get(url, headers=headers()).json()['items'][0]['revision']
+        def edit(content):
+            return client.put(f'{url}/{skill}', headers=headers(), json={'name':'排查','module':'通信','content':content,'expected_revision':revision}).status_code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(edit, ['新步骤甲', '新步骤乙']))
+        assert sorted(results) == [200, 409]
+
+
+def test_skill_edit_during_analysis_does_not_publish_stale_report(tmp_path, monkeypatch):
+    from workbench.issues import analysis_worker
+    root = tmp_path / 'objects'
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True, dev_users={'owner':'password'}, storage_root=root)
+    config = tmp_path / 'config.toml'; config.write_text(f'[analysis]\ncode_root="{tmp_path.as_posix()}"\n')
+    with TestClient(app) as owner, TestClient(app) as guest:
+        project = owner.post('/api/projects', headers=headers(), json={'name':'项目'}).json()['id']
+        url = f'/api/projects/{project}/skills'
+        skill = owner.post(url, headers=headers(), json={'module':'通信','name':'排查','content':'旧步骤'}).json()['id']
+        revision = owner.get(url, headers=headers()).json()['items'][0]['revision']
+        class Agent:
+            def analyze(self, question, tools):
+                response = owner.put(f'{url}/{skill}', headers=headers(), json={'module':'通信','name':'排查','content':'新步骤','expected_revision':revision})
+                assert response.status_code == 200
+                return {'answer':'不应发布','citations':[]}
+        monkeypatch.setattr(analysis_worker, 'load_agent', lambda _:Agent())
+        guest.post('/api/guest/session')
+        issue = guest.post('/api/guest/issues', files={'project_id':(None,project),'module':(None,'通信'),'description':(None,'错误')}).json()['id']
+        guest.post(f'/api/guest/issues/{issue}/analyze')
+        assert analysis_worker.process_analysis_one(app.state.engine, root, config)
+        assert guest.get('/api/guest/issues').json()['items'][0]['analysis']['reason'] == 'skill_changed'
 
 
 def test_import_module_defaults_and_selected_module_survive_worker(tmp_path):

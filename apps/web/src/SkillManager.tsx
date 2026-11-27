@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 
-type Skill = {id:string; name:string; module:string; content:string}
+type Skill = {id:string; name:string; module:string; content:string; revision:string}
 
 export default function SkillManager({project, module, csrf}:{project:string; module:string; csrf:string}) {
   const [name,setName] = useState('')
   const [content,setContent] = useState('')
+  const [editing,setEditing] = useState<Skill | null>(null)
+  const [editModule,setEditModule] = useState('')
   const [items,setItems] = useState<Skill[]>([])
   const [offset,setOffset] = useState(0)
   const [more,setMore] = useState(false)
@@ -13,7 +15,7 @@ export default function SkillManager({project, module, csrf}:{project:string; mo
   const generation = useRef(0)
   const request = useRef<AbortController | null>(null)
 
-  useEffect(() => { generation.current++; request.current?.abort(); setBusy(false); setItems([]); setOffset(0); setMore(false); setName(''); setContent(''); setMessage('') }, [project])
+  useEffect(() => { generation.current++; request.current?.abort(); setBusy(false); setItems([]); setOffset(0); setMore(false); setName(''); setContent(''); setEditing(null); setEditModule(''); setMessage('') }, [project])
   useEffect(() => () => { generation.current++; request.current?.abort() }, [])
 
   async function load(next = 0) {
@@ -31,16 +33,19 @@ export default function SkillManager({project, module, csrf}:{project:string; mo
   }
 
   async function save() {
-    if (!project || !module.trim() || !name.trim() || !content.trim() || busy) return
+    const selectedModule = editing ? editModule : module
+    if (!project || !selectedModule.trim() || !name.trim() || !content.trim() || busy) return
     const current = generation.current
     const controller = new AbortController(); request.current = controller
     setBusy(true); setMessage('')
     try {
-      const response = await fetch(`/api/projects/${encodeURIComponent(project)}/skills`, {method:'POST', credentials:'same-origin',
-        headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({module:module.trim(),name:name.trim(),content:content.trim()}), signal:controller.signal})
-      if (!response.ok) throw new Error()
-      if (current === generation.current) { setName(''); setContent(''); setItems([]); setOffset(0); setMore(false); setMessage('Skill 已保存') }
-    } catch { if (current === generation.current) setMessage('Skill 保存失败，请检查内容并重试。') }
+      const url = `/api/projects/${encodeURIComponent(project)}/skills${editing ? `/${encodeURIComponent(editing.id)}` : ''}`
+      const values = {module:selectedModule.trim(),name:name.trim(),content:content.trim()}
+      const response = await fetch(url, {method:editing ? 'PUT' : 'POST', credentials:'same-origin',
+        headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify(editing ? {...values,expected_revision:editing.revision} : values), signal:controller.signal})
+      if (!response.ok) throw new Error(response.status === 409 ? 'Skill 已被修改，请重新加载后重试。' : 'Skill 保存失败，请检查内容并重试。')
+      if (current === generation.current) { setName(''); setContent(''); setEditing(null); setEditModule(''); setItems([]); setOffset(0); setMore(false); setMessage('Skill 已保存') }
+    } catch (error) { if (current === generation.current) setMessage((error as Error).message || 'Skill 保存失败，请检查内容并重试。') }
     finally { if (current === generation.current) setBusy(false) }
   }
 
@@ -69,10 +74,11 @@ export default function SkillManager({project, module, csrf}:{project:string; mo
 
   return <section className="skill-manager"><h3>录入与管理 Skill</h3><p>保存到当前项目和上方选择的特性模块。分析时会匹配该模块与公共知识的 Skill。</p>
     <label>Skill 名称<input value={name} maxLength={200} disabled={busy} onChange={event=>setName(event.target.value)} /></label>
+    {editing && <label>Skill 所属模块<input value={editModule} maxLength={200} disabled={busy} onChange={event=>setEditModule(event.target.value)} /></label>}
     <label>导入 Skill 文件<input type="file" accept=".md,.txt" disabled={busy} onChange={event=>void readFile(event.target.files?.[0])} /></label>
     <label>Skill 内容<textarea value={content} maxLength={8000} rows={8} disabled={busy} onChange={event=>setContent(event.target.value)} placeholder="填写排查步骤和判断方法" /></label>
-    <div className="actions"><button type="button" disabled={busy || !project || !module.trim() || !name.trim() || !content.trim()} onClick={()=>void save()}>保存 Skill</button><button type="button" className="secondary" disabled={busy || !project} onClick={()=>void load()}>加载 Skill</button></div>
-    {items.map(item=><details key={item.id}><summary>{item.name} · {item.module}</summary><pre>{item.content}</pre><button type="button" className="secondary" disabled={busy} onClick={()=>void retire(item.id)}>停用 {item.name}</button></details>)}
+    <div className="actions"><button type="button" disabled={busy || !project || !(editing ? editModule : module).trim() || !name.trim() || !content.trim()} onClick={()=>void save()}>{editing ? '保存修改' : '保存 Skill'}</button>{editing && <button type="button" className="secondary" disabled={busy} onClick={()=>{setEditing(null);setName('');setContent('');setEditModule('')}}>取消编辑</button>}<button type="button" className="secondary" disabled={busy || !project} onClick={()=>void load()}>加载 Skill</button></div>
+    {items.map(item=><details key={item.id}><summary>{item.name} · {item.module}</summary><pre>{item.content}</pre><button type="button" className="secondary" disabled={busy} onClick={()=>{setEditing(item);setName(item.name);setContent(item.content);setEditModule(item.module);setMessage('')}}>编辑 {item.name}</button><button type="button" className="secondary" disabled={busy} onClick={()=>void retire(item.id)}>停用 {item.name}</button></details>)}
     {(offset > 0 || more) && <div className="actions"><button type="button" className="secondary" disabled={busy || offset === 0} onClick={()=>void load(Math.max(0,offset-50))}>Skill 上一页</button><button type="button" className="secondary" disabled={busy || !more} onClick={()=>void load(offset+50)}>Skill 下一页</button></div>}
     {message && <p role="status">{message}</p>}
   </section>
