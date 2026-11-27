@@ -29,6 +29,7 @@ from workbench.request_logging import install_request_logging
 from workbench.projects.models import Project, ProjectMember
 from workbench.sessions import SessionStore
 from workbench.knowledge.routes import install_knowledge_routes
+from workbench.knowledge.modules import module_name
 from workbench.guests import install_guest_routes
 from workbench.knowledge.upload_limit import UploadLimitMiddleware
 from workbench.task_definitions import install_task_definition_routes
@@ -110,6 +111,13 @@ class IssueTransitionInput(BaseModel):
     expected_version: int = Field(ge=1)
 
 
+class OwnerIssueInput(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    project_id: str = Field(min_length=1, max_length=64)
+    module: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=10000)
+
+
 ISSUE_TRANSITIONS = {
     'new': {'needs_info', 'triaged'},
     'needs_info': {'triaged'},
@@ -135,6 +143,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
 
     app.add_middleware(IssueBodyLimit, max_bytes=10 * 1024 * 1024 + 128 * 1024)
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/guest/tasks')
+    app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues')
     app.add_middleware(UploadLimitMiddleware, max_body_bytes=max_file_bytes * max_batch_files + 1024 * 1024)
     install_request_logging(app)
     sessions = SessionStore()
@@ -341,6 +350,28 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
             record_audit(db, actor_id=user, action="personal.withdrawn", resource_id=row.id,
                          resource_version=row.version, request_id=request.state.request_id)
             return snapshot(row)
+
+    @app.post('/api/issues', status_code=201)
+    def create_owner_issue(payload: OwnerIssueInput, request: Request, x_user_id: str | None = Header(default=None),
+                           x_principal_type: str | None = Header(default=None), x_csrf_token: str | None = Header(default=None)):
+        user = actor(request, x_user_id, x_principal_type, x_csrf_token, True)
+        try:
+            module = module_name(payload.module)
+        except ValueError as exc:
+            raise HTTPException(422, 'Invalid module') from exc
+        issue_id = str(uuid4())
+        with Session(engine) as db, db.begin():
+            if not db.scalar(select(Project.id).where(Project.id == payload.project_id, Project.owner == user)):
+                raise HTTPException(404, 'Not found')
+            db.add(Issue(id=issue_id, project_id=payload.project_id, visitor_id=user,
+                         title=payload.description.splitlines()[0][:200], description=payload.description,
+                         state='new', version=1, created_at=datetime.now(timezone.utc)))
+            db.add(IssueDetail(issue_id=issue_id, module=module))
+            record_audit(db, actor_id=user, action='issue.created_by_owner', resource_id=issue_id,
+                         resource_version=1, request_id=request.state.request_id, details={'project_id':payload.project_id})
+        log_event(issue_logger, logging.INFO, 'issues', 'owner_issue_created', request_id=request.state.request_id,
+                  project_id=payload.project_id, issue_id=issue_id, version=1)
+        return {'id':issue_id, 'state':'new', 'version':1}
 
     @app.get('/api/issues')
     def list_issues(request: Request, response: Response, limit: int = Query(default=50, ge=1, le=100),

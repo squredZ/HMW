@@ -563,7 +563,7 @@ button.issue-title-link[aria-expanded="true"]::after { content:' ﹀'; }
 .issue-dialog-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:24px; }
 .task-confirm-dialog { width:min(100%, 440px); }
 .skill-project-options, .skill-module-options { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
-.skill-page button[aria-pressed="true"] { background:#375e49; color:#fff; }
+.skill-project-options button[aria-pressed="true"], .skill-module-options button[aria-pressed="true"] { background:#375e49; color:#fff; }
 @media (prefers-color-scheme:dark) {
   .task-confirm-dialog { background:#242526; color:#f5f5f7; }
   .skill-page { background:#242526; color:#f5f5f7; }

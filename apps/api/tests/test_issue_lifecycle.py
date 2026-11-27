@@ -11,6 +11,34 @@ from workbench.audit import AuditEvent
 from workbench.issues.analysis_models import IssueAnalysis
 
 
+def test_owner_can_create_shared_issue_only_for_owned_project(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger='workbench.issues')
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True, dev_users={'owner':'password'})
+    headers = {'X-User-Id':'owner', 'X-Principal-Type':'human_session', 'X-CSRF-Token':'test'}
+    with TestClient(app) as owner, TestClient(app) as guest:
+        project = owner.post('/api/projects', headers=headers, json={'name':'项目'}).json()['id']
+        body = {'project_id':project,'module':'通信','description':'连接失败\n详细现象'}
+        assert owner.post('/api/issues', headers={**headers,'X-User-Id':'other'}, json=body).status_code == 404
+        assert owner.post('/api/issues', headers={'X-User-Id':'owner','X-Principal-Type':'human_session'}, json=body).status_code == 403
+        assert guest.post('/api/issues', json=body).status_code == 401
+        result = owner.post('/api/issues', headers=headers, json=body)
+        assert result.status_code == 201
+        issue = result.json()['id']
+        guest.post('/api/guest/session')
+        shared = guest.get('/api/guest/issues').json()['items'][0]
+        assert shared['id'] == issue and shared['module'] == '通信' and shared['description'] == body['description']
+        assert owner.get('/api/issues', headers=headers).json()['items'][0]['version'] == 1
+        with Session(app.state.engine) as db:
+            assert db.scalar(select(AuditEvent).where(AuditEvent.action == 'issue.created_by_owner', AuditEvent.resource_id == issue))
+        assert '连接失败' not in caplog.text and '详细现象' not in caplog.text
+
+
+def test_owner_issue_creation_bounds_request_body(tmp_path):
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True)
+    with TestClient(app) as client:
+        assert client.post('/api/issues', content=b'x' * (128 * 1024 + 1), headers={'Content-Type':'application/json'}).status_code == 413
+
+
 def test_issue_lists_include_module_analysis_status_and_creation_time(tmp_path):
     app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True, dev_users={'owner':'password'}, storage_root=tmp_path / 'objects')
     headers = {'X-User-Id':'owner', 'X-Principal-Type':'human_session', 'X-CSRF-Token':'test'}

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { analysisFailureMessage, issueActions } from './issueStates'
 import IssueListTable, { analysisLabel } from './IssueListTable'
+import OwnerIssueCreate from './OwnerIssueCreate'
 
 type Issue = { id: string; project_name: string; module?:string; title: string; description: string; state: string; version: number; created_at?:string; analysis_state?:string | null; log_filename?:string; analysis?:{state:string; report?:string | null; reason?:string | null} | null }
 
-export default function OwnerIssues({ csrf }: { csrf: string }) {
+export default function OwnerIssues({ csrf, projects = [] }: { csrf: string; projects?:{id:string;name:string;role:string}[] }) {
   const [items, setItems] = useState<Issue[]>([])
   const [offset, setOffset] = useState(0)
   const [hasMore, setHasMore] = useState(false)
@@ -56,8 +57,8 @@ export default function OwnerIssues({ csrf }: { csrf: string }) {
     } catch (error) { setMessage((error as Error).message) } finally { setBusy(false) }
   }
 
-  return <section className="card"><h2>问题中心</h2><p>查看访客提交的问题，并手动标记处理结果。</p>
-    <button type="button" disabled={busy} onClick={()=>load()}>加载问题</button>
+  return <section className="card"><h2>问题中心</h2><p>查看和登记共享问题，并手动标记处理结果。</p>
+    <div className="actions"><button type="button" disabled={busy} onClick={()=>load()}>加载问题</button><OwnerIssueCreate csrf={csrf} projects={projects} onCreated={()=>{void load(); setMessage('问题已登记。')}} /></div>
     {loaded && items.length === 0 && <p>暂无问题。</p>}
     {items.length > 0 && <IssueListTable label="负责人问题列表" items={items} selectedId={selectedId} onSelect={id=>setSelectedId(current=>current === id ? null : id)} renderDetails={item=><div className="issue-detail"><h3>问题详情</h3><p className="issue-description">{item.description}</p><p>日志：{item.log_filename || '无'}</p><p>分析状态：{analysisLabel(item.analysis_state)}</p>
       {item.analysis?.report && <pre>{item.analysis.report}</pre>}{item.analysis?.state === 'failed' && <p>失败原因：{analysisFailureMessage(item.analysis.reason)}</p>}
