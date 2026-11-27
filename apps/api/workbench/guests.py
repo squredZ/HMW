@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from workbench.audit import record_audit
 from workbench.logging_utils import log_event
 from workbench.issues.models import Issue, IssueDetail, IssueSubmission
-from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis, IssueAnalysisUsage
+from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis, IssueAnalysisEvent, IssueAnalysisUsage
 from workbench.knowledge.models import GuestPublication, KnowledgeVersion, SourceVersion, SourceModule, ProjectSkill
 from workbench.knowledge.modules import PUBLIC_MODULE
 from workbench.knowledge.source_access import verified_download
@@ -232,6 +232,22 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
                               'created_at':(issue.created_at if issue.created_at.tzinfo else issue.created_at.replace(tzinfo=timezone.utc)).isoformat(),
                               'analysis':latest.get(issue.id)} for issue, name, attachment, detail in rows[:limit]],
                     'has_more':len(rows) > limit}
+
+    @app.get('/api/guest/issues/{issue_id}/analyses/{analysis_id}/events')
+    def list_analysis_events(issue_id: str, analysis_id: str, request: Request, after: int = 0, limit: int = 100):
+        require_guest(request)
+        if after < 0 or not 1 <= limit <= 100:
+            raise HTTPException(422, 'Invalid pagination')
+        with Session(engine) as db:
+            exists = db.scalar(select(IssueAnalysis.id).join(Issue, Issue.id == IssueAnalysis.issue_id)
+                               .join(Project, Project.id == Issue.project_id)
+                               .where(Issue.id == issue_id, IssueAnalysis.id == analysis_id, Project.owner == owner_id))
+            if not exists:
+                raise HTTPException(404, 'Not found')
+            rows = db.scalars(select(IssueAnalysisEvent).where(IssueAnalysisEvent.analysis_id == analysis_id,
+                              IssueAnalysisEvent.id > after).order_by(IssueAnalysisEvent.id).limit(limit + 1)).all()
+            return {'items':[{'id':row.id, 'type':row.type, 'created_at':row.created_at, 'details':row.details}
+                             for row in rows[:limit]], 'has_more':len(rows) > limit}
 
     @app.get('/api/guest/issues/{issue_id}/analyses')
     def list_issue_analyses(issue_id: str, request: Request, limit: int = 20, offset: int = 0):

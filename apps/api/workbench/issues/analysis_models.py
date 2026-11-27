@@ -1,5 +1,5 @@
 """Persistent issue attachments and manually requested analysis runs."""
-from sqlalchemy import JSON, Float, ForeignKey, Index, String, Text, text
+from sqlalchemy import JSON, Float, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from workbench.db import Base
@@ -34,3 +34,12 @@ class IssueAnalysisUsage(Base):
 
     analysis_id: Mapped[str] = mapped_column(ForeignKey('issue_analyses.id'), primary_key=True)
     usage: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class IssueAnalysisEvent(Base):
+    __tablename__ = 'issue_analysis_events'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    analysis_id: Mapped[str] = mapped_column(ForeignKey('issue_analyses.id'), nullable=False, index=True)
+    type: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, nullable=False)

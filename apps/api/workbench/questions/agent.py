@@ -371,6 +371,11 @@ def run_tool_process(command: list[str], payload: dict, env: dict, library, *, t
                           **getattr(library, 'log_context', {}), tool=safe_name, resource_type=resource,
                           command=command_name, result='failed' if failed else 'completed', reason=failure_reason,
                           duration_ms=round((time.monotonic() - tool_started) * 1000, 2))
+                emit_event = getattr(library, 'emit_event', None)
+                if emit_event is not None:
+                    emit_event({'tool':safe_name, 'resource_type':resource, 'command':command_name,
+                                'result':'failed' if failed else 'completed', 'reason':failure_reason,
+                                'duration_ms':round((time.monotonic() - tool_started) * 1000, 2)})
             process.stdin.write(json.dumps(response, ensure_ascii=False).encode('utf-8') + b'\n')
             process.stdin.flush()
     except (BrokenPipeError, OSError) as exc:

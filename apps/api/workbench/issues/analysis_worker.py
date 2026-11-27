@@ -11,7 +11,7 @@ from pathlib import Path
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
-from workbench.issues.analysis_models import IssueAnalysis, IssueAnalysisUsage, IssueAttachment
+from workbench.issues.analysis_models import IssueAnalysis, IssueAnalysisEvent, IssueAnalysisUsage, IssueAttachment
 from workbench.issues.models import Issue, IssueDetail
 from workbench.knowledge.models import ProjectSkill
 from workbench.knowledge.modules import PUBLIC_MODULE, module_key
@@ -126,6 +126,7 @@ def process_analysis_one(engine, storage_root: Path, config_path: Path | None, w
                 return False
             run.state = 'running'
             run_id, issue_id, queued_at = run.id, run.issue_id, run.created_at
+            db.add(IssueAnalysisEvent(analysis_id=run_id, type='started', created_at=time.time(), details={}))
             request_id = db.scalar(select(AuditEvent.request_id).where(
                 AuditEvent.action == 'issue.analysis.requested', AuditEvent.resource_id == issue_id,
                 AuditEvent.details['analysis_id'].as_string() == run_id).limit(1))
@@ -172,6 +173,10 @@ def process_analysis_one(engine, storage_root: Path, config_path: Path | None, w
             tools = AnalysisReadTools(code_root=Path(code_root), log_path=log_path, log_filename=filename,
                                       skill_root=Path(skill_root) if skill_root else None, library=library)
             tools.lock_fd = lock_fd
+            def emit_event(details):
+                with Session(engine) as event_db, event_db.begin():
+                    event_db.add(IssueAnalysisEvent(analysis_id=run_id, type='tool', created_at=time.time(), details=details))
+            tools.emit_event = emit_event
             tools.log_context = {'request_id':request_id, 'project_id':project_id,
                                  'analysis_id':run_id, 'issue_id':issue_id, 'worker_id':worker_id}
             with Session(engine) as db:
@@ -224,6 +229,9 @@ def process_analysis_one(engine, storage_root: Path, config_path: Path | None, w
                         db.add(IssueAnalysisUsage(analysis_id=run_id, usage=usage))
                     else:
                         existing.usage = usage
+                if updated == 1:
+                    db.add(IssueAnalysisEvent(analysis_id=run_id, type=state, created_at=time.time(),
+                                              details={'reason':reason} if reason else {}))
         except Exception as exc:
             log_event(logger, logging.ERROR, 'issue_analysis', 'analysis_completion_failed', analysis_id=run_id,
                       issue_id=issue_id, project_id=project_id, request_id=request_id, worker_id=worker_id,

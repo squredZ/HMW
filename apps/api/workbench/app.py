@@ -31,6 +31,7 @@ from workbench.sessions import SessionStore
 from workbench.knowledge.routes import install_knowledge_routes
 from workbench.guests import install_guest_routes
 from workbench.knowledge.upload_limit import UploadLimitMiddleware
+from workbench.task_definitions import install_task_definition_routes
 
 
 class ProjectInput(BaseModel):
@@ -414,6 +415,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
         return {'id':issue_id, 'state':'resolved'}
 
     install_knowledge_routes(app, engine, actor, object_root, max_file_bytes, max_batch_files)
+    install_task_definition_routes(app, engine, actor)
     install_guest_routes(app, engine, dev_users, object_root, max_file_bytes, Status, StatusVersion)
     return app
 
