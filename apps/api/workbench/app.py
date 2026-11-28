@@ -152,6 +152,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/guest/tasks')
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues')
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues/', method='PUT', prefix=True)
+    app.add_middleware(IssueBodyLimit, max_bytes=512 * 1024, path='/api/knowledge/', prefix=True)
     app.add_middleware(UploadLimitMiddleware, max_body_bytes=max_file_bytes * max_batch_files + 1024 * 1024)
     install_request_logging(app)
     sessions = SessionStore()

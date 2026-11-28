@@ -121,13 +121,12 @@ def test_concurrent_owner_visibility_updates_are_safe(tmp_path, monkeypatch):
         version = owner.get(f'/api/imports/{job}').json()['result']['knowledge_id']
         owner.post('/api/knowledge/publish-batch', headers=auth, json={'version_ids':[version]})
         barrier = Barrier(2, timeout=5)
-        original = Session.scalar
+        original = Session.execute
         def synchronized(session, statement, *args, **kwargs):
-            result = original(session, statement, *args, **kwargs)
-            if 'knowledge_versions.id' in str(statement) and 'FOR UPDATE' in str(statement):
+            if str(statement).startswith('UPDATE knowledge_versions SET state=knowledge_versions.state'):
                 barrier.wait()
-            return result
-        monkeypatch.setattr(Session, 'scalar', synchronized)
+            return original(session, statement, *args, **kwargs)
+        monkeypatch.setattr(Session, 'execute', synchronized)
         def share(_):
             return owner.put(f'/api/knowledge/{version}/guest-visibility', headers=auth, json={'visible':True})
         with ThreadPoolExecutor(max_workers=2) as pool:

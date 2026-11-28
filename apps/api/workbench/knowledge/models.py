@@ -28,6 +28,14 @@ class GuestPublication(Base):
     version_id: Mapped[str] = mapped_column(String, primary_key=True)
 
 
+class KnowledgeRevision(Base):
+    """A draft's predecessor and the state it must replace at publication."""
+    __tablename__ = 'knowledge_revisions'
+    version_id: Mapped[str] = mapped_column(ForeignKey('knowledge_versions.id'), primary_key=True)
+    parent_id: Mapped[str] = mapped_column(ForeignKey('knowledge_versions.id'), nullable=False, index=True)
+    parent_state: Mapped[str] = mapped_column(String(16), nullable=False)
+
+
 class SourceModule(Base):
     __tablename__ = 'source_modules'
     source_id: Mapped[str] = mapped_column(ForeignKey('source_versions.id'), primary_key=True)

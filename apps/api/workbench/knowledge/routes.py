@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from workbench.audit import record_audit
 from workbench.logging_utils import log_event
 from workbench.jobs.models import Job
-from workbench.knowledge.models import GuestPublication, KnowledgeVersion, SourceVersion, SourceModule, ProjectSkill
+from workbench.knowledge.models import GuestPublication, KnowledgeVersion, KnowledgeRevision, SourceVersion, SourceModule, ProjectSkill
 from workbench.knowledge.modules import PUBLIC_MODULE, module_name, module_key
 from workbench.knowledge.source_access import verified_download
 from workbench.projects.models import Project, ProjectMember
@@ -35,6 +35,11 @@ class PublishBatchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version_ids: list[str] = Field(min_length=1, max_length=100)
     guest_visible: bool = False
+
+
+class KnowledgeRevisionInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    content: str = Field(min_length=1, max_length=100000)
 
 
 class SkillInput(BaseModel):
@@ -255,7 +260,8 @@ def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: P
                      .join(SourceVersion, KnowledgeVersion.source_id == SourceVersion.id)
                      .outerjoin(SourceModule, SourceModule.source_id == SourceVersion.id)
                      .outerjoin(GuestPublication, GuestPublication.version_id == KnowledgeVersion.id)
-                     .where(KnowledgeVersion.project_id == project_id, SourceVersion.project_id == project_id))
+                     .where(KnowledgeVersion.project_id == project_id, SourceVersion.project_id == project_id,
+                            KnowledgeVersion.state != 'deleted'))
             if state:
                 query = query.where(KnowledgeVersion.state == state)
             if q:
@@ -264,6 +270,73 @@ def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: P
             return {"items": [{"id": row.id, "state": row.state, "filename": row.filename,
                                "module":row.module or PUBLIC_MODULE, "guest_visible": row.guest_visible} for row in rows[:limit]],
                     "has_more": len(rows) > limit}
+
+    @app.post('/api/knowledge/{version_id}/revisions', status_code=201)
+    def create_revision(version_id: str, payload: KnowledgeRevisionInput, request: Request,
+                        x_user_id: str | None = Header(default=None), x_principal_type: str | None = Header(default=None),
+                        x_csrf_token: str | None = Header(default=None)):
+        user = actor(request, x_user_id, x_principal_type, x_csrf_token, True)
+        try:
+            raw = payload.content.encode('utf-8')
+        except UnicodeEncodeError as exc:
+            raise HTTPException(422, 'Invalid revision content') from exc
+        if not payload.content.strip() or '\x00' in payload.content or len(raw) > max_file_bytes:
+            raise HTTPException(422, 'Invalid revision content')
+        with Session(engine) as db:
+            parent = db.get(KnowledgeVersion, version_id)
+            if parent is None:
+                raise HTTPException(404, 'Not found')
+            project_access(db, parent.project_id, user, maintain=True)
+            if parent.state not in ('draft', 'published') or (parent.state == 'draft' and db.get(KnowledgeRevision, parent.id)):
+                raise HTTPException(409, 'Knowledge version cannot be revised')
+            project_id = parent.project_id
+        source_id, new_id, key = str(uuid4()), str(uuid4()), uuid4().hex
+        path = object_root / key
+        committed = False
+        created = False
+        try:
+            object_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created = True
+            try:
+                stream = os.fdopen(fd, 'wb')
+            except BaseException:
+                os.close(fd)
+                raise
+            with stream:
+                stream.write(raw)
+            with Session(engine) as db, db.begin():
+                # Membership precedes the parent lock, matching publication's lock order.
+                project_access(db, project_id, user, maintain=True)
+                locked = db.execute(update(KnowledgeVersion).where(KnowledgeVersion.id == version_id,
+                                    KnowledgeVersion.project_id == project_id,
+                                    KnowledgeVersion.state.in_(['draft', 'published']))
+                                    .values(state=KnowledgeVersion.state)).rowcount
+                if not locked:
+                    raise HTTPException(409, 'Knowledge version changed')
+                parent = db.get(KnowledgeVersion, version_id)
+                if parent.state == 'draft' and db.get(KnowledgeRevision, parent.id):
+                    raise HTTPException(409, 'Knowledge revision must be published first')
+                source = db.get(SourceVersion, parent.source_id)
+                source_module = db.get(SourceModule, source.id)
+                filename = f'{Path(source.filename).stem[:220]}-修订.txt'
+                db.add(SourceVersion(id=source_id, project_id=parent.project_id, filename=filename,
+                                     object_key=key, sha256=hashlib.sha256(raw).hexdigest()))
+                db.add(SourceModule(source_id=source_id, module=source_module.module if source_module else PUBLIC_MODULE))
+                db.add(KnowledgeVersion(id=new_id, source_id=source_id, project_id=parent.project_id,
+                                        content=payload.content, state='draft',
+                                        locator={'start_line':1, 'end_line':len(payload.content.splitlines())}))
+                db.add(KnowledgeRevision(version_id=new_id, parent_id=version_id, parent_state=parent.state))
+                record_audit(db, actor_id=user, action='knowledge.revision.created', resource_id=new_id,
+                             request_id=request.state.request_id, details={'project_id':parent.project_id, 'parent_id':version_id})
+                project_id = parent.project_id
+            committed = True
+            log_event(logger, logging.INFO, 'knowledge', 'revision_created', request_id=request.state.request_id,
+                      project_id=project_id, knowledge_id=new_id, parent_id=version_id)
+            return {'id':new_id, 'state':'draft'}
+        finally:
+            if created and not committed:
+                path.unlink(missing_ok=True)
 
     @app.post("/api/knowledge/{version_id}/retire")
     def retire_knowledge(version_id: str, request: Request, x_user_id: str | None = Header(default=None),
@@ -283,19 +356,44 @@ def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: P
                          request_id=request.state.request_id, details={"project_id": version.project_id})
         return {"version_id": version_id, "state": "retired"}
 
+    @app.delete('/api/knowledge/{version_id}', status_code=204)
+    def delete_knowledge(version_id: str, request: Request, x_user_id: str | None = Header(default=None),
+                         x_principal_type: str | None = Header(default=None), x_csrf_token: str | None = Header(default=None)):
+        user = actor(request, x_user_id, x_principal_type, x_csrf_token, True)
+        with Session(engine) as db, db.begin():
+            version = db.get(KnowledgeVersion, version_id)
+            if version is None or version.state == 'deleted':
+                raise HTTPException(404, 'Not found')
+            project_id = version.project_id
+            project_access(db, project_id, user, maintain=True)
+            changed = db.execute(update(KnowledgeVersion).where(KnowledgeVersion.id == version_id,
+                                 KnowledgeVersion.project_id == project_id, KnowledgeVersion.state != 'deleted')
+                                 .values(state='deleted')).rowcount
+            if not changed:
+                raise HTTPException(404, 'Not found')
+            db.execute(delete(GuestPublication).where(GuestPublication.version_id == version_id))
+            record_audit(db, actor_id=user, action='knowledge.deleted', resource_id=version_id,
+                         request_id=request.state.request_id, details={'project_id':project_id})
+        log_event(logger, logging.INFO, 'knowledge', 'knowledge_deleted', request_id=request.state.request_id,
+                  project_id=project_id, knowledge_id=version_id)
+        return Response(status_code=204)
+
     @app.get("/api/knowledge/{version_id}")
     def get_knowledge(version_id: str, request: Request, x_user_id: str | None = Header(default=None), x_principal_type: str | None = Header(default=None)):
         user = actor(request, x_user_id, x_principal_type, None)
         with Session(engine) as db:
             version = db.get(KnowledgeVersion, version_id)
-            if version is None:
+            if version is None or version.state == 'deleted':
                 raise HTTPException(404, "Not found")
             project_access(db, version.project_id, user, maintain=version.state != "published")
             source = db.get(SourceVersion, version.source_id)
             shared = db.get(GuestPublication, version.id) is not None
             source_module = db.get(SourceModule, version.source_id)
+            revision = db.get(KnowledgeRevision, version.id)
             return {"id":version.id, "project_id":version.project_id, "state":version.state,
                     "content":version.content, "locator":version.locator, "guest_visible":shared,
+                    "can_revise":version.state == 'published' or (version.state == 'draft' and revision is None),
+                    "parent_id":revision.parent_id if revision else None,
                     "module":source_module.module if source_module else PUBLIC_MODULE,
                     "source": {"id":source.id, "filename":source.filename, "sha256":source.sha256}}
 
@@ -323,6 +421,11 @@ def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: P
             if version is None:
                 raise HTTPException(404, "Not found")
             project_access(db, version.project_id, user, maintain=True)
+            # Lock the version before checking publication state; SQLite ignores FOR UPDATE.
+            locked = db.execute(update(KnowledgeVersion).where(KnowledgeVersion.id == version_id,
+                                KnowledgeVersion.state == 'published').values(state=KnowledgeVersion.state)).rowcount
+            if not locked:
+                raise HTTPException(409, "Only published knowledge can be shared")
             version = db.scalar(select(KnowledgeVersion).where(KnowledgeVersion.id == version_id).with_for_update())
             if version is None or version.state != "published":
                 raise HTTPException(409, "Only published knowledge can be shared")
@@ -350,6 +453,19 @@ def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: P
                 project_access(db, project_id, user, maintain=True)
             for version_id in sorted(payload.version_ids):
                 version = versions[version_id]
+                revision = db.get(KnowledgeRevision, version_id)
+                if revision is not None:
+                    if revision.parent_id in payload.version_ids:
+                        raise HTTPException(409, 'Cannot publish a revision and its predecessor together')
+                    replaced = db.execute(update(KnowledgeVersion).where(KnowledgeVersion.id == revision.parent_id,
+                                          KnowledgeVersion.project_id == version.project_id,
+                                          KnowledgeVersion.state == revision.parent_state).values(state='retired')).rowcount
+                    if replaced != 1:
+                        raise HTTPException(409, 'Predecessor changed; create a new revision')
+                    db.execute(delete(GuestPublication).where(GuestPublication.version_id == revision.parent_id))
+                    record_audit(db, actor_id=user, action='knowledge.replaced', resource_id=revision.parent_id,
+                                 request_id=request.state.request_id,
+                                 details={'project_id':version.project_id, 'replacement_id':version_id})
                 result = db.execute(update(KnowledgeVersion).where(KnowledgeVersion.id == version_id, KnowledgeVersion.state == "draft").values(state="published"))
                 if result.rowcount != 1:
                     raise HTTPException(409, "Version is not a draft")
