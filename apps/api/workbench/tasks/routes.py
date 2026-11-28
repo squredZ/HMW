@@ -15,6 +15,7 @@ from workbench.projects.models import Project
 from workbench.task_definitions import TaskDefinition, serialize
 from workbench.tool_catalog import effective_tools
 from workbench.tasks.skills import selected_skills
+from workbench.tasks.models import TaskEvent
 from workbench.questions.agent import AgentError
 
 logger = logging.getLogger('workbench.tasks')
@@ -104,3 +105,18 @@ def install_task_routes(app, engine, require_guest, owner_id):
             if row is None or row.kind != 'diy_task' or row.payload.get('owner_id') != owner_id:
                 raise HTTPException(404, 'Not found')
             return task_view(row)
+
+    @app.get('/api/guest/tasks/{task_id}/events')
+    def task_events(task_id: str, request: Request, after: int = 0, limit: int = 100):
+        require_guest(request)
+        if after < 0 or not 1 <= limit <= 100:
+            raise HTTPException(422, 'Invalid pagination')
+        with Session(engine) as db:
+            job = db.get(Job, task_id)
+            if job is None or job.kind != 'diy_task' or job.payload.get('owner_id') != owner_id:
+                raise HTTPException(404, 'Not found')
+            rows = db.scalars(select(TaskEvent).where(TaskEvent.task_id == task_id, TaskEvent.id > after)
+                              .order_by(TaskEvent.id).limit(limit + 1)).all()
+            return {'items':[{'id':row.id, 'attempt':row.attempt, 'type':row.type,
+                              'created_at':row.created_at, 'details':row.details} for row in rows[:limit]],
+                    'has_more':len(rows) > limit}

@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from workbench.issues.analysis_worker import analysis_lock
@@ -18,8 +18,19 @@ from workbench.questions.agent import AgentError, load_agent
 from workbench.questions.library import ProjectLibrary
 from workbench.tool_catalog import effective_tools
 from workbench.tasks.skills import selected_skills
+from workbench.tasks.models import TaskEvent
 
 logger = logging.getLogger('workbench.tasks')
+
+
+def add_task_event(db, lease, event_type, details):
+    """Keep at most 1000 events per task; caller holds the job write lock."""
+    cutoff = db.scalar(select(TaskEvent.id).where(TaskEvent.task_id == lease.job_id)
+                       .order_by(TaskEvent.id.desc()).offset(999).limit(1))
+    if cutoff is not None:
+        db.execute(delete(TaskEvent).where(TaskEvent.task_id == lease.job_id, TaskEvent.id <= cutoff))
+    db.add(TaskEvent(task_id=lease.job_id, attempt=lease.token, type=event_type,
+                     created_at=time.time(), details=details))
 
 
 def process_task_one(engine, storage_root: Path, config_path: Path | None, worker_id: str) -> bool:
@@ -46,6 +57,15 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
         policy_version = None
         skills = None
         try:
+            def emit_event(event_type, details):
+                with Session(engine) as db, db.begin():
+                    # The write fences both the event and a concurrent lease takeover.
+                    owned = db.execute(update(Job).where(*queue._owned(lease, time.time()))
+                                       .values(token=Job.token)).rowcount
+                    if not owned:
+                        raise AgentError('stale_lease')
+                    add_task_event(db, lease, event_type, details)
+            emit_event('started', {})
             if config_path is None:
                 raise AgentError('model_not_configured')
             agent = load_agent(config_path)
@@ -60,6 +80,7 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
                                      allowed_modules=definition['knowledge_modules'])
             tools = AnalysisReadTools(library=library)
             tools.lock_fd = lock_fd
+            tools.emit_event = lambda details: emit_event('tool', details)
             tools.log_context = {'request_id':request_id, 'project_id':project_id, 'task_id':lease.job_id, 'worker_id':worker_id}
             question = '\n\n'.join(f"{item['label']}：\n{payload['inputs'][item['key']]}"
                                    for item in definition['inputs'] if item['key'] in payload['inputs'])
@@ -93,6 +114,8 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
                     state, result = 'failed', {'reason':'skill_changed'}
             updated = db.execute(update(Job).where(*queue._owned(lease, datetime.now(timezone.utc).timestamp()))
                                  .values(state=state, result=result, expires_at=None)).rowcount
+            if updated:
+                add_task_event(db, lease, state, {'reason':result['reason']} if result.get('reason') else {})
         log_event(logger, logging.INFO if updated else logging.WARNING, 'tasks', 'task_finished', task_id=lease.job_id,
                   project_id=project_id, request_id=request_id, worker_id=worker_id, lease_token=lease.token,
                   state=state if updated else 'stale', reason=result.get('reason'), duration_ms=round((time.monotonic()-started)*1000, 2))

@@ -28,3 +28,15 @@ it('explains when the project tool policy changes', async ()=>{
   render(<GuestTasks projects={[{id:'p',name:'项目'}]} />)
   expect(await screen.findByText('工具配置已变化，请重新提交任务。')).toBeTruthy()
 })
+
+it('shows the shared task execution history', async ()=>{
+  const fetcher = vi.fn((url:string)=>Promise.resolve(new Response(JSON.stringify(url.includes('/events?')
+    ? {items:[{id:1,attempt:2,type:'started',created_at:1,details:{}},{id:2,attempt:2,type:'completed',created_at:2,details:{}}],has_more:false}
+    : {items:[{id:'run',project_id:'p',name:'检视',state:'completed',report:'# 报告',created_at:1}],has_more:false}))))
+  vi.stubGlobal('fetch',fetcher)
+  render(<GuestTasks projects={[{id:'p',name:'项目'}]} />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看运行过程'}))
+  expect(await screen.findByText('第 2 次运行 · 开始分析')).toBeTruthy()
+  expect(screen.getByText('第 2 次运行 · 分析完成')).toBeTruthy()
+  expect(fetcher.mock.calls.some(([url])=>url.startsWith('/api/guest/tasks/run/events?'))).toBe(true)
+})
