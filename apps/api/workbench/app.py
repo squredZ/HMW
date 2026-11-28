@@ -34,6 +34,7 @@ from workbench.guests import install_guest_routes
 from workbench.knowledge.upload_limit import UploadLimitMiddleware
 from workbench.task_definitions import install_task_definition_routes
 from workbench.tool_catalog import install_tool_catalog_routes
+from workbench.code_repositories import install_code_repository_routes
 
 
 class ProjectInput(BaseModel):
@@ -535,6 +536,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
     install_knowledge_routes(app, engine, actor, object_root, max_file_bytes, max_batch_files)
     install_task_definition_routes(app, engine, actor)
     install_tool_catalog_routes(app, engine, actor)
+    install_code_repository_routes(app, engine, actor)
     install_guest_routes(app, engine, dev_users, object_root, max_file_bytes, Status, StatusVersion)
     return app
 

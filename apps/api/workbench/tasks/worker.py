@@ -9,6 +9,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from workbench.issues.analysis_worker import analysis_lock
+from workbench.code_repositories import selected_repositories
 from workbench.jobs.models import Job
 from workbench.jobs.queue import JobQueue
 from workbench.logging_utils import log_event, safe_exception_frames
@@ -56,6 +57,7 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
                   request_id=request_id, worker_id=worker_id, lease_token=lease.token)
         policy_version = None
         skills = None
+        repositories = None
         try:
             def emit_event(event_type, details):
                 with Session(engine) as db, db.begin():
@@ -74,12 +76,14 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
             with Session(engine) as db:
                 policy_version, allowed_tools = effective_tools(db, project_id)
                 skills = selected_skills(db, project_id, definition['skill_ids'])
+                repositories = selected_repositories(db, project_id, definition['code_repository_ids'])
             if not set(definition['tools']).issubset(allowed_tools):
                 raise AgentError('tool_unavailable')
             library = ProjectLibrary(engine, owner_id, project_id, storage_root, 50 * 1024 * 1024,
                                      allowed_modules=definition['knowledge_modules'])
-            tools = TaskReadTools(files=payload.get('files', {}), storage_root=storage_root, library=library)
+            tools = TaskReadTools(files=payload.get('files', {}), storage_root=storage_root, repositories=repositories, library=library)
             tools.verify_files()
+            tools.verify_repositories()
             tools.lock_fd = lock_fd
             tools.emit_event = lambda details: emit_event('tool', details)
             tools.log_context = {'request_id':request_id, 'project_id':project_id, 'task_id':lease.job_id, 'worker_id':worker_id}
@@ -92,6 +96,9 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
                 file_names = '\n'.join(f"{item['label']}：{payload['files'][item['key']]['name']}"
                                        for item in definition['inputs'] if item['key'] in payload.get('files', {}))
                 question += f'\n\n任务文件通过 input 资源目录提供，请按需使用只读工具查看：\n{file_names}'
+            if repositories:
+                repo_names = '\n'.join(f'{name}：{repo_id}' for repo_id, name, _, _ in repositories)
+                question += f'\n\n项目代码库通过 code 资源目录提供，请按需使用只读工具查看：\n{repo_names}'
             answer = agent.run_task(question, tools, prompt=definition['prompt'], tool_names=definition['tools'])
             tools.verify_files()
             library.verify_catalog()
@@ -118,6 +125,13 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
                     unchanged = False
                 if not unchanged:
                     state, result = 'failed', {'reason':'skill_changed'}
+            if state == 'completed':
+                try:
+                    unchanged = selected_repositories(db, project_id, definition['code_repository_ids']) == repositories
+                except AgentError:
+                    unchanged = False
+                if not unchanged:
+                    state, result = 'failed', {'reason':'code_repository_changed'}
             updated = db.execute(update(Job).where(*queue._owned(lease, datetime.now(timezone.utc).timestamp()))
                                  .values(state=state, result=result, expires_at=None)).rowcount
             if updated:

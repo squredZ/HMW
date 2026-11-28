@@ -17,6 +17,27 @@ it('opens tool management from owner navigation', async () => {
   expect(screen.getByRole('button',{name:'项目一'})).toBeTruthy()
 })
 
+it('registers a code repository from owner navigation', async () => {
+  const fetcher=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({csrf_token:'token'})))
+    .mockResolvedValueOnce(new Response('null')).mockResolvedValueOnce(new Response(JSON.stringify([{id:'p1',name:'项目一',role:'owner'}])))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({id:'r1',name:'工程',path:'/work/code',enabled:true,version:1}),{status:201}))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'r1',name:'工程',path:'/work/code',enabled:true,version:1}],has_more:false})))
+  vi.stubGlobal('fetch',fetcher)
+  render(<App initialMode="owner" />)
+  fireEvent.change(screen.getByLabelText('账号'),{target:{value:'owner'}})
+  fireEvent.change(screen.getByLabelText('密码'),{target:{value:'password'}})
+  fireEvent.click(screen.getByRole('button',{name:'登录'}))
+  fireEvent.click(await screen.findByRole('button',{name:'代码库管理'}))
+  fireEvent.click(screen.getByRole('button',{name:'项目一'}))
+  fireEvent.click(await screen.findByRole('button',{name:'登记代码库'}))
+  fireEvent.change(screen.getByLabelText('代码库名称'),{target:{value:'工程'}})
+  fireEvent.change(screen.getByLabelText('服务器目录'),{target:{value:'/work/code'}})
+  fireEvent.click(screen.getByRole('button',{name:'保存代码库'}))
+  expect(await screen.findByText('代码库已保存。')).toBeTruthy()
+  expect(JSON.parse(fetcher.mock.calls[4][1].body)).toMatchObject({name:'工程',path:'/work/code',enabled:true})
+})
+
 it('opens skill management from its own navigation entry', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({csrf_token:'token'})))
     .mockResolvedValueOnce(new Response('null')).mockResolvedValueOnce(new Response(JSON.stringify([{id:'p1',name:'项目一',role:'owner'}]))))

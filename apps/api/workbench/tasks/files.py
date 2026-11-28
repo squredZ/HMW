@@ -8,9 +8,26 @@ from workbench.questions.agent import AgentError
 
 
 class TaskReadTools(AnalysisReadTools):
-    def __init__(self, *, files: dict, storage_root: Path, **kwargs):
+    def __init__(self, *, files: dict, storage_root: Path, repositories=(), **kwargs):
         super().__init__(**kwargs)
         self.files = {item['name']: (storage_root / item['object_key'], item['sha256']) for item in files.values()}
+        self.repositories = {repo_id: Path(path) for repo_id, _, path, _ in repositories}
+
+    def _target(self, kind, path):
+        if kind != 'code':
+            return super()._target(kind, path)
+        parts = self._parts(path)
+        if not parts or parts[0] not in self.repositories:
+            raise ValueError('resource unavailable')
+        return self.repositories[parts[0]], parts[1:]
+
+    def verify_repositories(self):
+        try:
+            for root in self.repositories.values():
+                with self._open(root, [], True):
+                    pass
+        except ValueError as exc:
+            raise AgentError('code_repository_unavailable') from exc
 
     def verify_files(self):
         for path, expected in self.files.values():
@@ -38,6 +55,12 @@ class TaskReadTools(AnalysisReadTools):
                                  page_size=self.page_size, read_size=self.read_size)
 
     def list_resources(self, kind, path='', offset=0):
+        if kind == 'code' and path == '':
+            self._offset(offset)
+            names = sorted(self.repositories)
+            end = offset + self.page_size
+            return {'entries':[{'name':name, 'type':'directory'} for name in names[offset:end]],
+                    'next_offset':end if end < len(names) else None}
         if kind != 'input':
             return super().list_resources(kind, path, offset)
         self._offset(offset)

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
 from workbench.audit import record_audit
+from workbench.code_repositories import selected_repositories
 from workbench.jobs.models import Job
 from workbench.issues.read_tools import AnalysisReadTools
 from workbench.logging_utils import log_event
@@ -36,12 +37,13 @@ class TaskSubmission(BaseModel):
 
 def supported(db, row):
     # Unsupported resources are hidden until their access and upload lifecycle is implemented.
-    if row.code_repository_ids or any(item.get('kind') not in ('text', 'file') for item in row.inputs):
+    if any(item.get('kind') not in ('text', 'file') for item in row.inputs):
         return False
-    if any(item['kind'] == 'file' for item in row.inputs) and not {'list_resources', 'read_resource'}.issubset(row.tools):
+    if (row.code_repository_ids or any(item['kind'] == 'file' for item in row.inputs)) and not {'list_resources', 'read_resource'}.issubset(row.tools):
         return False
     try:
         selected_skills(db, row.project_id, row.skill_ids)
+        selected_repositories(db, row.project_id, row.code_repository_ids)
     except AgentError:
         return False
     return True
