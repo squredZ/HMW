@@ -129,10 +129,10 @@ class ReadonlyPiAgent:
         self._settings = {key:settings[key] for key in ('api_key', 'api_url', 'model')}
         self._settings['reasoning_effort'] = effort
         limits = {
-            'max_output_tokens': (1024, 1, 32768),
-            'context_window_tokens': (131072, 2, 1048576),
-            'max_context_bytes': (200000, 1024, 1000000),
-            'max_answer_chars': (4000, 1, 65536),
+            'max_output_tokens': (1024, 1, 384000),
+            'context_window_tokens': (131072, 2, 1000000),
+            'max_context_bytes': (200000, 1024, 4000000),
+            'max_answer_chars': (4000, 1, 1000000),
             'timeout_seconds': (90, 1, 900),
         }
         for name, (default, minimum, maximum) in limits.items():
@@ -187,7 +187,7 @@ class ReadonlyPiAgent:
             data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
             if len(data) > 200000:
                 raise AgentError('input_limit')
-            code, output = run_bounded_process([node, '--max-old-space-size=128', str(self._script)], data, env,
+            code, output = run_bounded_process([node, '--use-system-ca', '--max-old-space-size=128', str(self._script)], data, env,
                                                timeout=self._settings['timeout_seconds'])
             if code != 0:
                 raise AgentError('provider_error')
@@ -210,7 +210,7 @@ class ReadonlyPiAgent:
             allowed = getattr(library, 'allowed_tools', None)
             if allowed is not None:
                 payload['tool_names'] = [name for name in ('list_knowledge','read_knowledge') if name in allowed]
-            return run_tool_process([node, '--max-old-space-size=128', str(self._script.with_name('explore.mjs'))], payload, env, library, timeout=self._settings['timeout_seconds'])
+            return run_tool_process([node, '--use-system-ca', '--max-old-space-size=128', str(self._script.with_name('explore.mjs'))], payload, env, library, timeout=self._settings['timeout_seconds'])
         finally:
             self._slots.release()
 
@@ -225,7 +225,7 @@ class ReadonlyPiAgent:
             allowed = getattr(library, 'allowed_tools', None)
             if allowed is not None:
                 payload['tool_names'] = [name for name in ('list_resources','read_resource','run_command') if name in allowed]
-            return run_tool_process([node, '--max-old-space-size=128', str(self._script.with_name('analysis.mjs'))],
+            return run_tool_process([node, '--use-system-ca', '--max-old-space-size=128', str(self._script.with_name('analysis.mjs'))],
                                     payload, self._agent_environment(), library,
                                     timeout=self._settings['timeout_seconds'],
                                     lock_fd=getattr(library, 'lock_fd', None))
@@ -247,7 +247,7 @@ class ReadonlyPiAgent:
             tools = RestrictedTools(library, frozenset(tool_names))
             payload = {'question':f'任务说明：\n{prompt}\n\n任务输入：\n{question}',
                        'tool_names':tool_names, 'settings':self._settings}
-            return run_tool_process([node, '--max-old-space-size=128', str(self._script.with_name('analysis.mjs'))],
+            return run_tool_process([node, '--use-system-ca', '--max-old-space-size=128', str(self._script.with_name('analysis.mjs'))],
                                     payload, self._agent_environment(), tools,
                                     timeout=self._settings['timeout_seconds'], lock_fd=getattr(tools, 'lock_fd', None))
         finally:

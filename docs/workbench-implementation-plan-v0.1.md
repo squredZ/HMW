@@ -2,7 +2,7 @@
 
 状态：以当前本地原型为起点，按单负责人、临时访客模型继续实施。本文是剩余工作计划，不代表所有目标已经实现或可以试点。需求和设计依据见 [需求与设计基线](workbench-requirements-design-v0.1.md)；实际启动方式和限制见 [README](../README.md)。历史任务、接口草案和测试思路保存在 [原计划归档](archive/workbench-implementation-plan-original.md)，其中多人账号和角色设计已经废弃。
 
-统一 Agent、可配置任务和运行回放的新需求与阶段进展见 [统一 Agent 演进计划](unified-agent-evolution.md)。当前已有管理员任务编排和访客文本任务中心；文件输入、Skill、代码库及任务回放尚未接入。
+统一 Agent、可配置任务和运行回放的新需求与阶段进展见 [统一 Agent 演进计划](unified-agent-evolution.md)。当前已有管理员任务编排、访客文本任务中心和项目 Skill 加载；文件输入、代码库及任务回放尚未接入。
 
 管理员已可管理项目 Skill、知识正文、共享问题及内置只读工具目录；任意工具实现、知识模块编辑等能力仍需开发。
 

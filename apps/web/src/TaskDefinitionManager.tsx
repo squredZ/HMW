@@ -1,5 +1,6 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import TaskSkillPicker from './TaskSkillPicker'
 
 type Project = {id:string; name:string; role:string}
 type Input = {key:string; label:string; kind:'text' | 'file'; required:boolean}
@@ -95,7 +96,7 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
     setEditing(item); setDraft(values); setMessage('')
   }
   return <section className="card task-definition-manager"><h2>任务编排</h2>
-    <p>配置项目任务的输入、提示词和只读资源。目前仅支持不含文件、Skill 和代码库的文本任务，其余任务类型暂不向访客开放。</p>
+    <p>配置项目任务的输入、提示词和只读资源。目前支持文本输入和项目 Skill，文件及代码库尚未接入。</p>
     <label>编排项目<select value={project} disabled={busy} onChange={event=>{setProject(event.target.value);setDraft(null);setEditing(null);setPage(null);setOffset(0);setMessage('')}}>
       <option value="">选择项目</option>{projects.filter(item=>item.role === 'owner' || item.role === 'maintainer').map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>
@@ -117,7 +118,7 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
       </div>)}<button type="button" className="secondary" disabled={busy || draft.inputs.length >= 20} onClick={()=>setDraft({...draft,inputs:[...draft.inputs,{key:'',label:'',kind:'text',required:true}]})}>添加输入</button></fieldset>
       <fieldset><legend>可用工具</legend><p>实际可调用范围还受项目“工具管理”限制。</p>{tools.map(([key,label])=><label className="check" key={key}><input type="checkbox" checked={draft.tools.includes(key)} disabled={busy} onChange={event=>setDraft({...draft,tools:event.target.checked ? [...draft.tools,key] : draft.tools.filter(item=>item !== key)})} />{label}</label>)}</fieldset>
       <label>知识模块（每行一个）<textarea value={draft.knowledge_modules.join('\n')} disabled={busy} onChange={event=>setDraft({...draft,knowledge_modules:event.target.value.split('\n')})} onBlur={()=>setDraft({...draft,knowledge_modules:lines(draft.knowledge_modules.join('\n'))})} /></label><p>留空表示不加载知识模块；需要公共知识时请填写“公共知识”。</p>
-      <label>Skill 标识（每行一个）<textarea value={draft.skill_ids.join('\n')} disabled={busy} onChange={event=>setDraft({...draft,skill_ids:event.target.value.split('\n')})} onBlur={()=>setDraft({...draft,skill_ids:lines(draft.skill_ids.join('\n'))})} /></label>
+      <TaskSkillPicker project={project} selected={draft.skill_ids} disabled={busy} onChange={skill_ids=>setDraft({...draft,skill_ids})} />
       <label>代码库标识（每行一个）<textarea value={draft.code_repository_ids.join('\n')} disabled={busy} onChange={event=>setDraft({...draft,code_repository_ids:event.target.value.split('\n')})} onBlur={()=>setDraft({...draft,code_repository_ids:lines(draft.code_repository_ids.join('\n'))})} /></label>
       <div className="actions"><button disabled={busy}>保存任务类型</button><button type="button" className="secondary" disabled={busy} onClick={()=>{setDraft(null);setEditing(null)}}>取消</button></div>
     </form>}

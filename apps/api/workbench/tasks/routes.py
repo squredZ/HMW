@@ -14,6 +14,8 @@ from workbench.logging_utils import log_event
 from workbench.projects.models import Project
 from workbench.task_definitions import TaskDefinition, serialize
 from workbench.tool_catalog import effective_tools
+from workbench.tasks.skills import selected_skills
+from workbench.questions.agent import AgentError
 
 logger = logging.getLogger('workbench.tasks')
 
@@ -25,10 +27,15 @@ class TaskSubmission(BaseModel):
     inputs: dict[str, str] = Field(max_length=20)
 
 
-def supported(row):
+def supported(db, row):
     # Unsupported resources are hidden until their access and upload lifecycle is implemented.
-    return (not row.skill_ids and not row.code_repository_ids and
-            all(item.get('kind') == 'text' for item in row.inputs))
+    if row.code_repository_ids or any(item.get('kind') != 'text' for item in row.inputs):
+        return False
+    try:
+        selected_skills(db, row.project_id, row.skill_ids)
+    except AgentError:
+        return False
+    return True
 
 
 def install_task_routes(app, engine, require_guest, owner_id):
@@ -42,7 +49,7 @@ def install_task_routes(app, engine, require_guest, owner_id):
                               TaskDefinition.enabled.is_(True)).order_by(TaskDefinition.name, TaskDefinition.id).limit(100)).all()
             _, allowed_tools = effective_tools(db, project_id)
             return {'items':[{'id':row.id, 'name':row.name, 'inputs':row.inputs} for row in rows
-                             if supported(row) and set(row.tools).issubset(allowed_tools)]}
+                             if supported(db, row) and set(row.tools).issubset(allowed_tools)]}
 
     @app.post('/api/guest/tasks', status_code=202)
     def submit_task(payload: TaskSubmission, request: Request):
@@ -54,7 +61,7 @@ def install_task_routes(app, engine, require_guest, owner_id):
             if row is None:
                 raise HTTPException(404, 'Not found')
             _, allowed_tools = effective_tools(db, payload.project_id)
-            if not supported(row) or not set(row.tools).issubset(allowed_tools):
+            if not supported(db, row) or not set(row.tools).issubset(allowed_tools):
                 raise HTTPException(409, 'Task type is not available yet')
             fields = {item['key']:item for item in row.inputs}
             if (set(payload.inputs) - set(fields) or

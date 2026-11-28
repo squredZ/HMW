@@ -49,6 +49,7 @@ def test_task_definition_rejects_unauthorized_and_invalid_configuration(tmp_path
         assert client.post(url, json=definition()).status_code == 401
         assert client.post(url, headers=headers(), json={**definition(), 'tools': ['shell']}).status_code == 422
         assert client.post(url, headers=headers(), json={**definition(), 'inputs': [definition()['inputs'][0]] * 2}).status_code == 422
+        assert client.post(url, headers=headers(), json={**definition(), 'skill_ids':['same','same']}).status_code == 422
         assert client.post(url, headers=headers(), json={**definition(), 'inputs': [{'key': '../bad', 'label': 'bad', 'kind': 'file', 'required': True}]}).status_code == 422
 
 

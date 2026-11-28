@@ -36,6 +36,24 @@ it('creates a task definition with text and file inputs and selected tools', asy
   ]})
 })
 
+it('saves skill selections from the project list', async () => {
+  const fetcher=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'s1',name:'排查步骤',module:'通信'}],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({id:'task',version:1}),{status:201}))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
+  vi.stubGlobal('fetch',fetcher)
+  render(<TaskDefinitionManager csrf="csrf" projects={[{id:'p',name:'项目',role:'owner'}]} />)
+  fireEvent.change(screen.getByLabelText('编排项目'),{target:{value:'p'}})
+  fireEvent.click(screen.getByRole('button',{name:'新建任务类型'}))
+  fireEvent.change(screen.getByLabelText('任务名称'),{target:{value:'分析'}})
+  fireEvent.change(screen.getByLabelText('任务提示词'),{target:{value:'检查'}})
+  fireEvent.click(screen.getByRole('button',{name:'加载可选 Skill'}))
+  fireEvent.click(await screen.findByLabelText('排查步骤 · 通信'))
+  fireEvent.click(screen.getByRole('button',{name:'保存任务类型'}))
+  await waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(4))
+  expect(JSON.parse(fetcher.mock.calls[2][1].body).skill_ids).toEqual(['s1'])
+})
+
 it('sends version on update and reports a conflict without discarding the draft', async () => {
   const item = {id:'t',version:3,name:'检视',prompt:'检查',enabled:false,inputs:[],tools:[],knowledge_modules:[],skill_ids:[],code_repository_ids:[]}
   const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[item],has_more:false})))

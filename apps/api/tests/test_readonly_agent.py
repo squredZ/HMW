@@ -223,7 +223,7 @@ def test_model_budgets_are_validated_and_forwarded(tmp_path, monkeypatch):
     import pytest
     from workbench.questions.agent import ReadonlyPiAgent
     settings = {'api_key':'key','api_url':'https://example.com','model':'deepseek-v4-pro',
-                'max_output_tokens':8192,'context_window_tokens':1048576,
+                'max_output_tokens':8192,'context_window_tokens':1000000,
                 'max_context_bytes':150000,'max_answer_chars':12000,'timeout_seconds':180}
     agent = ReadonlyPiAgent(settings, tmp_path / 'readonly.mjs')
     monkeypatch.setattr('workbench.questions.agent.shutil.which', lambda _: '/test/node')
@@ -231,7 +231,8 @@ def test_model_budgets_are_validated_and_forwarded(tmp_path, monkeypatch):
         configured = json.loads(payload)['settings']
         assert kwargs['timeout'] == 180
         assert configured['max_output_tokens'] == 8192
-        assert configured['context_window_tokens'] == 1048576
+        assert configured['context_window_tokens'] == 1000000
+        assert '--use-system-ca' in command
         assert configured['max_context_bytes'] == 150000
         assert configured['max_answer_chars'] == 12000
         return 0, json.dumps({'answer':'答' * 5000 + ' [1]','citations':[1]}, ensure_ascii=False)
@@ -242,6 +243,12 @@ def test_model_budgets_are_validated_and_forwarded(tmp_path, monkeypatch):
             ReadonlyPiAgent({**settings,key:value}, tmp_path / 'agent.mjs')
     with pytest.raises(ValueError):
         ReadonlyPiAgent({**settings,'max_output_tokens':8192,'context_window_tokens':8192}, tmp_path / 'agent.mjs')
+    ReadonlyPiAgent({**settings, 'max_output_tokens':384000, 'max_context_bytes':4000000,
+                     'max_answer_chars':1000000}, tmp_path / 'agent.mjs')
+    for key, value in [('max_output_tokens',384001), ('context_window_tokens',1000001),
+                       ('max_context_bytes',4000001), ('max_answer_chars',1000001)]:
+        with pytest.raises(ValueError):
+            ReadonlyPiAgent({**settings,key:value}, tmp_path / 'agent.mjs')
 
 
 def test_agent_proxy_configuration_is_explicit_and_does_not_leak_other_environment(tmp_path, monkeypatch):

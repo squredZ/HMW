@@ -7,7 +7,7 @@ type TaskType = {id:string; name:string; inputs:Input[]}
 type Task = {id:string; project_id:string; name:string; state:string; report:string | null; reason:string | null; created_at:number}
 type Page = {items:Task[]; has_more:boolean}
 const labels:Record<string,string> = {queued:'排队中',running:'运行中',completed:'已完成',failed:'失败'}
-const failureReasons:Record<string,string> = {tool_unavailable:'任务需要的工具不可用，请联系负责人。', tool_policy_changed:'工具配置已变化，请重新提交任务。'}
+const failureReasons:Record<string,string> = {tool_unavailable:'任务需要的工具不可用，请联系负责人。', tool_policy_changed:'工具配置已变化，请重新提交任务。', skill_unavailable:'任务需要的 Skill 不可用，请联系负责人。', skill_changed:'任务执行期间 Skill 已变化，请重新提交。', skill_limit:'任务 Skill 超过限制，请联系负责人调整。'}
 
 export default function GuestTasks({projects}:{projects:Project[]}) {
   const [page,setPage] = useState<Page | null>(null)

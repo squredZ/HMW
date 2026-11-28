@@ -48,7 +48,7 @@ class DefinitionInput(BaseModel):
     inputs: list[TaskInput] = Field(default_factory=list, max_length=20)
     tools: list[ToolName] = Field(default_factory=list, max_length=5)
     knowledge_modules: list[str] = Field(default_factory=list, max_length=50)
-    skill_ids: list[str] = Field(default_factory=list, max_length=50)
+    skill_ids: list[str] = Field(default_factory=list, max_length=10)
     code_repository_ids: list[str] = Field(default_factory=list, max_length=50)
 
     @model_validator(mode='after')
@@ -56,6 +56,8 @@ class DefinitionInput(BaseModel):
         keys = [item.key for item in self.inputs]
         if len(keys) != len(set(keys)) or len(self.tools) != len(set(self.tools)):
             raise ValueError('Duplicate input key or tool')
+        if len(self.skill_ids) != len(set(self.skill_ids)):
+            raise ValueError('Duplicate skill')
         if any(not module.strip() or len(module) > 200 for module in self.knowledge_modules):
             raise ValueError('Invalid knowledge module')
         if any(not item.strip() or len(item) > 64 for item in self.skill_ids + self.code_repository_ids):
