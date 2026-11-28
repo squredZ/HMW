@@ -96,7 +96,7 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
     setEditing(item); setDraft(values); setMessage('')
   }
   return <section className="card task-definition-manager"><h2>任务编排</h2>
-    <p>配置项目任务的输入、提示词和只读资源。目前支持文本输入和项目 Skill，文件及代码库尚未接入。</p>
+    <p>配置项目任务的输入、提示词和只读资源。文件输入需要启用“查看资源目录”和“阅读资源”工具；代码库尚未接入。</p>
     <label>编排项目<select value={project} disabled={busy} onChange={event=>{setProject(event.target.value);setDraft(null);setEditing(null);setPage(null);setOffset(0);setMessage('')}}>
       <option value="">选择项目</option>{projects.filter(item=>item.role === 'owner' || item.role === 'maintainer').map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>

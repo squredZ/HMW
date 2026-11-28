@@ -418,7 +418,7 @@ def run_tool_process(command: list[str], payload: dict, env: dict, library, *, t
                 known_tools = ('list_resources', 'read_resource', 'run_command', 'list_knowledge', 'read_knowledge')
                 safe_name = name if isinstance(name, str) and name in known_tools else 'unknown'
                 resource = args.get('kind') if isinstance(args, dict) else None
-                resource = resource if isinstance(resource, str) and resource in ('code', 'log', 'knowledge', 'skill') else None
+                resource = resource if isinstance(resource, str) and resource in ('code', 'log', 'knowledge', 'skill', 'input') else None
                 command_name = args.get('command') if isinstance(args, dict) else None
                 command_name = command_name if isinstance(command_name, str) and command_name in ('pwd', 'ls', 'cat', 'rg') else None
                 failed = 'error' in response or (isinstance(response.get('result'), dict) and 'error' in response['result'])

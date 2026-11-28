@@ -1,15 +1,21 @@
 """Guest task submission with immutable configuration snapshots."""
 from datetime import datetime, timezone
+import hashlib
+import json
 import logging
+import os
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.datastructures import UploadFile
 
 from workbench.audit import record_audit
 from workbench.jobs.models import Job
+from workbench.issues.read_tools import AnalysisReadTools
 from workbench.logging_utils import log_event
 from workbench.projects.models import Project
 from workbench.task_definitions import TaskDefinition, serialize
@@ -30,7 +36,9 @@ class TaskSubmission(BaseModel):
 
 def supported(db, row):
     # Unsupported resources are hidden until their access and upload lifecycle is implemented.
-    if row.code_repository_ids or any(item.get('kind') != 'text' for item in row.inputs):
+    if row.code_repository_ids or any(item.get('kind') not in ('text', 'file') for item in row.inputs):
+        return False
+    if any(item['kind'] == 'file' for item in row.inputs) and not {'list_resources', 'read_resource'}.issubset(row.tools):
         return False
     try:
         selected_skills(db, row.project_id, row.skill_ids)
@@ -39,7 +47,7 @@ def supported(db, row):
     return True
 
 
-def install_task_routes(app, engine, require_guest, owner_id):
+def install_task_routes(app, engine, require_guest, owner_id, object_root: Path):
     @app.get('/api/guest/projects/{project_id}/task-types')
     def list_types(project_id: str, request: Request):
         require_guest(request)
@@ -52,9 +60,7 @@ def install_task_routes(app, engine, require_guest, owner_id):
             return {'items':[{'id':row.id, 'name':row.name, 'inputs':row.inputs} for row in rows
                              if supported(db, row) and set(row.tools).issubset(allowed_tools)]}
 
-    @app.post('/api/guest/tasks', status_code=202)
-    def submit_task(payload: TaskSubmission, request: Request):
-        visitor = require_guest(request)
+    def enqueue(payload: TaskSubmission, request: Request, visitor: str, files: dict):
         with Session(engine) as db, db.begin():
             row = db.scalar(select(TaskDefinition).join(Project, Project.id == TaskDefinition.project_id)
                             .where(TaskDefinition.id == payload.task_type_id, Project.id == payload.project_id,
@@ -65,8 +71,11 @@ def install_task_routes(app, engine, require_guest, owner_id):
             if not supported(db, row) or not set(row.tools).issubset(allowed_tools):
                 raise HTTPException(409, 'Task type is not available yet')
             fields = {item['key']:item for item in row.inputs}
-            if (set(payload.inputs) - set(fields) or
-                    any(item['required'] and not payload.inputs.get(key, '').strip() for key, item in fields.items()) or
+            text_fields = {key:item for key, item in fields.items() if item['kind'] == 'text'}
+            file_fields = {key:item for key, item in fields.items() if item['kind'] == 'file'}
+            if (set(payload.inputs) - set(text_fields) or set(files) - set(file_fields) or
+                    any(item['required'] and not payload.inputs.get(key, '').strip() for key, item in text_fields.items()) or
+                    any(item['required'] and key not in files for key, item in file_fields.items()) or
                     any(len(value) > 10000 for value in payload.inputs.values()) or
                     sum(len(value.encode('utf-8')) for value in payload.inputs.values()) > 40000):
                 raise HTTPException(422, 'Invalid task input')
@@ -74,13 +83,77 @@ def install_task_routes(app, engine, require_guest, owner_id):
             snapshot = serialize(row)
             db.add(Job(id=task_id, kind='diy_task', state='queued', created_at=datetime.now(timezone.utc).timestamp(),
                        token=0, payload={'project_id':payload.project_id, 'owner_id':owner_id,
-                                         'definition':snapshot, 'inputs':payload.inputs,
+                                         'definition':snapshot, 'inputs':payload.inputs, 'files':files,
                                          'request_id':request.state.request_id}))
             record_audit(db, actor_id=visitor, action='task.requested', resource_id=task_id,
                          request_id=request.state.request_id, details={'project_id':payload.project_id, 'task_type_id':row.id})
         log_event(logger, logging.INFO, 'tasks', 'task_queued', task_id=task_id, project_id=payload.project_id,
                   request_id=request.state.request_id, task_type_id=payload.task_type_id)
         return {'id':task_id, 'state':'queued'}
+
+    @app.post('/api/guest/tasks', status_code=202)
+    def submit_task(payload: TaskSubmission, request: Request):
+        return enqueue(payload, request, require_guest(request), {})
+
+    @app.post('/api/guest/tasks/with-files', status_code=202)
+    async def submit_task_files(request: Request):
+        visitor = require_guest(request)
+        paths = []
+        committed = False
+        try:
+            async with request.form(max_files=20, max_fields=3) as form:
+                items = list(form.multi_items())
+                metadata = {key:value for key, value in items if key in ('project_id', 'task_type_id', 'inputs')}
+                if any(sum(key == name for key, _ in items) != 1 for name in ('project_id', 'task_type_id', 'inputs')):
+                    raise HTTPException(422, 'Invalid task metadata')
+                try:
+                    payload = TaskSubmission.model_validate({**metadata, 'inputs':json.loads(metadata['inputs'])})
+                except (ValueError, TypeError) as exc:
+                    raise HTTPException(422, 'Invalid task metadata') from exc
+                files = {}
+                total_size = 0
+                for key, upload in items:
+                    if key in metadata:
+                        continue
+                    if not key.startswith('file:'):
+                        raise HTTPException(422, 'Invalid task file')
+                    key = key[5:]
+                    if not isinstance(upload, UploadFile) or not key or key in files:
+                        raise HTTPException(422, 'Invalid task file')
+                    name = upload.filename or ''
+                    if not name or len(name) > 255 or name != Path(name).name or '\\' in name:
+                        raise HTTPException(422, 'Invalid task filename')
+                    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.zip', '.tar', '.rar') if name.lower().endswith(ext)), Path(name).suffix.lower())
+                    if len(suffix) > 16 or any(c not in '.abcdefghijklmnopqrstuvwxyz0123456789' for c in suffix):
+                        suffix = ''
+                    if AnalysisReadTools._sensitive('file' + suffix):
+                        raise HTTPException(422, 'Unsupported task filename')
+                    object_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    object_key = uuid4().hex
+                    path = object_root / object_key
+                    digest, size = hashlib.sha256(), 0
+                    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as output:
+                        paths.append(path)
+                        while chunk := await upload.read(1024 * 1024):
+                            size += len(chunk)
+                            total_size += len(chunk)
+                            if total_size > 10 * 1024 * 1024:
+                                raise HTTPException(413, 'Task file exceeds size limit')
+                            digest.update(chunk)
+                            output.write(chunk)
+                    if not size:
+                        raise HTTPException(422, 'Task file is empty')
+                    virtual_name = key + suffix
+                    if AnalysisReadTools._sensitive(virtual_name) or virtual_name in {item['name'] for item in files.values()}:
+                        virtual_name = 'file_' + uuid4().hex + suffix
+                    files[key] = {'object_key':object_key, 'sha256':digest.hexdigest(), 'name':virtual_name}
+                result = enqueue(payload, request, visitor, files)
+                committed = True
+                return result
+        finally:
+            if not committed:
+                for path in paths:
+                    path.unlink(missing_ok=True)
 
     def task_view(job):
         result = job.result or {}

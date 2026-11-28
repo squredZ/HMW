@@ -3,12 +3,12 @@ import { createPortal } from 'react-dom'
 import AnalysisReplay from './AnalysisReplay'
 
 type Project = {id:string; name:string}
-type Input = {key:string; label:string; kind:'text'; required:boolean}
+type Input = {key:string; label:string; kind:'text' | 'file'; required:boolean}
 type TaskType = {id:string; name:string; inputs:Input[]}
 type Task = {id:string; project_id:string; name:string; state:string; report:string | null; reason:string | null; created_at:number}
 type Page = {items:Task[]; has_more:boolean}
 const labels:Record<string,string> = {queued:'排队中',running:'运行中',completed:'已完成',failed:'失败'}
-const failureReasons:Record<string,string> = {tool_unavailable:'任务需要的工具不可用，请联系负责人。', tool_policy_changed:'工具配置已变化，请重新提交任务。', skill_unavailable:'任务需要的 Skill 不可用，请联系负责人。', skill_changed:'任务执行期间 Skill 已变化，请重新提交。', skill_limit:'任务 Skill 超过限制，请联系负责人调整。'}
+const failureReasons:Record<string,string> = {tool_unavailable:'任务需要的工具不可用，请联系负责人。', tool_policy_changed:'工具配置已变化，请重新提交任务。', skill_unavailable:'任务需要的 Skill 不可用，请联系负责人。', skill_changed:'任务执行期间 Skill 已变化，请重新提交。', skill_limit:'任务 Skill 超过限制，请联系负责人调整。', input_file_changed:'任务文件不可用或已变化，请重新提交。'}
 
 export default function GuestTasks({projects}:{projects:Project[]}) {
   const [page,setPage] = useState<Page | null>(null)
@@ -19,6 +19,7 @@ export default function GuestTasks({projects}:{projects:Project[]}) {
   const [types,setTypes] = useState<TaskType[]>([])
   const [type,setType] = useState('')
   const [inputs,setInputs] = useState<Record<string,string>>({})
+  const [files,setFiles] = useState<Record<string,File>>({})
   const [busy,setBusy] = useState(false)
   const [message,setMessage] = useState('')
   const dialog = useRef<HTMLDivElement | null>(null)
@@ -42,7 +43,7 @@ export default function GuestTasks({projects}:{projects:Project[]}) {
     return ()=>{controller.abort();window.clearTimeout(timer)}
   },[offset,revision])
   useEffect(()=>{
-    setTypes([]); setType(''); setInputs({})
+    setTypes([]); setType(''); setInputs({}); setFiles({})
     if (!project) return
     const controller = new AbortController()
     void fetch(`/api/guest/projects/${encodeURIComponent(project)}/task-types`,{credentials:'same-origin',signal:controller.signal})
@@ -57,7 +58,7 @@ export default function GuestTasks({projects}:{projects:Project[]}) {
   function dialogKey(event:KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape' && !busy) {event.preventDefault();setOpen(false);return}
     if (event.key !== 'Tab') return
-    const controls=dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
+    const controls=dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), textarea:not(:disabled), input:not(:disabled)')
     if (!controls?.length) {event.preventDefault();return}
     const first=controls[0], last=controls[controls.length-1]
     if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) {event.preventDefault();last.focus()}
@@ -69,10 +70,19 @@ export default function GuestTasks({projects}:{projects:Project[]}) {
     submitting.current=true; setBusy(true); setMessage('')
     const controller=new AbortController();submitController.current=controller
     try {
-      const response=await fetch('/api/guest/tasks',{method:'POST',credentials:'same-origin',signal:controller.signal,
-        headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:project,task_type_id:type,inputs})})
+      const hasFileFields = selected.inputs.some(item=>item.kind === 'file')
+      let body:BodyInit = JSON.stringify({project_id:project,task_type_id:type,inputs})
+      if (hasFileFields) {
+        const form = new FormData()
+        form.set('project_id',project); form.set('task_type_id',type); form.set('inputs',JSON.stringify(inputs))
+        Object.entries(files).forEach(([key,file])=>form.append(`file:${key}`,file))
+        body = form
+      }
+      const response=await fetch(hasFileFields ? '/api/guest/tasks/with-files' : '/api/guest/tasks',
+        {method:'POST',credentials:'same-origin',signal:controller.signal,
+         ...(hasFileFields ? {} : {headers:{'Content-Type':'application/json'}}),body})
       if (!response.ok) throw new Error(response.status === 409 || response.status === 404 ? '任务类型已发生变化，请重新选择。' : '提交失败，请检查输入后重试。')
-      if (!controller.signal.aborted) {setOpen(false);setInputs({});setOffset(0);setRevision(value=>value+1);setMessage('任务已提交。')}
+      if (!controller.signal.aborted) {setOpen(false);setInputs({});setFiles({});setOffset(0);setRevision(value=>value+1);setMessage('任务已提交。')}
     } catch(error) {if (!controller.signal.aborted) setMessage(error instanceof TypeError ? '网络异常，提交结果未知，请先刷新任务列表。' : (error as Error).message)}
     finally {if (!controller.signal.aborted) {submitting.current=false;setBusy(false)}}
   }
@@ -84,8 +94,11 @@ export default function GuestTasks({projects}:{projects:Project[]}) {
     {open && createPortal(<div className="issue-dialog-backdrop" onMouseDown={event=>{if(event.target === event.currentTarget && !busy) setOpen(false)}}><div ref={dialog} className="card issue-dialog task-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="task-submit-title" tabIndex={-1} onKeyDown={dialogKey}>
       <h2 id="task-submit-title">登记任务</h2><p>提交后所有访客均可查看报告。</p><form onSubmit={submit}>
         <label>任务所属项目<select value={project} disabled={busy} onChange={event=>setProject(event.target.value)}><option value="">选择项目</option>{projects.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <label>任务类型<select value={type} disabled={busy || !project} onChange={event=>{setType(event.target.value);setInputs({})}}><option value="">选择任务类型</option>{types.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        {selected?.inputs.map(item=><label key={item.key}>{item.label}<textarea maxLength={10000} required={item.required} disabled={busy} value={inputs[item.key] ?? ''} onChange={event=>setInputs({...inputs,[item.key]:event.target.value})} /></label>)}
+        <label>任务类型<select value={type} disabled={busy || !project} onChange={event=>{setType(event.target.value);setInputs({});setFiles({})}}><option value="">选择任务类型</option>{types.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        {selected?.inputs.map(item=><label key={item.key}>{item.label}{item.kind === 'file'
+          ? <input type="file" required={item.required} disabled={busy} onChange={event=>{const file=event.target.files?.[0]; setFiles(current=>{const next={...current}; if (file) next[item.key]=file; else delete next[item.key]; return next})}} />
+          : <textarea maxLength={10000} required={item.required} disabled={busy} value={inputs[item.key] ?? ''} onChange={event=>setInputs({...inputs,[item.key]:event.target.value})} />}</label>)}
+        {selected?.inputs.some(item=>item.kind === 'file') && <p>文件合计不超过 10 MiB；提交后由任务以只读方式使用。</p>}
         {message && <p role="status">{message}</p>}<div className="issue-dialog-actions"><button type="button" className="secondary" disabled={busy} onClick={()=>setOpen(false)}>取消</button><button disabled={busy || !selected}>提交任务</button></div>
       </form></div></div>,document.body)}
   </section>

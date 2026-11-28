@@ -40,3 +40,22 @@ it('shows the shared task execution history', async ()=>{
   expect(screen.getByText('第 2 次运行 · 分析完成')).toBeTruthy()
   expect(fetcher.mock.calls.some(([url])=>url.startsWith('/api/guest/tasks/run/events?'))).toBe(true)
 })
+
+it('submits a configured file input with the task', async ()=>{
+  const fetcher = vi.fn((url:string, options?:RequestInit)=>{
+    if (url.includes('task-types')) return Promise.resolve(new Response(JSON.stringify({items:[{id:'t',name:'检视',inputs:[{key:'patch',label:'补丁',kind:'file',required:true}]}]})))
+    if (options?.method === 'POST') return Promise.resolve(new Response(JSON.stringify({id:'run',state:'queued'}),{status:202}))
+    return Promise.resolve(new Response(JSON.stringify({items:[],has_more:false})))
+  })
+  vi.stubGlobal('fetch',fetcher)
+  render(<GuestTasks projects={[{id:'p',name:'项目'}]} />)
+  fireEvent.click(await screen.findByRole('button',{name:'登记任务'}))
+  fireEvent.change(screen.getByLabelText('任务所属项目'),{target:{value:'p'}})
+  fireEvent.change(await screen.findByLabelText('任务类型'),{target:{value:'t'}})
+  fireEvent.change(screen.getByLabelText('补丁'),{target:{files:[new File(['diff'],'change.txt',{type:'text/plain'})]}})
+  fireEvent.submit(screen.getByRole('button',{name:'提交任务'}).closest('form')!)
+  await waitFor(()=>expect(fetcher.mock.calls.some(([url])=>url === '/api/guest/tasks/with-files')).toBe(true))
+  const data = fetcher.mock.calls.find(([url])=>url === '/api/guest/tasks/with-files')![1]!.body as FormData
+  expect((data.get('file:patch') as File).name).toBe('change.txt')
+  expect(data.get('project_id')).toBe('p')
+})

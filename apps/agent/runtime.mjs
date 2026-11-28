@@ -2,7 +2,7 @@
 import { Agent } from '@earendil-works/pi-agent-core'
 import { budgetedStream, classifyModelFailure } from './model-config.mjs'
 
-const resourceProperties = {kind:{type:'string',enum:['code','log','knowledge','skill']},path:{type:'string'},offset:{type:'integer',minimum:0}}
+const resourceProperties = {kind:{type:'string',enum:['code','log','knowledge','skill','input']},path:{type:'string'},offset:{type:'integer',minimum:0}}
 const schemas = {
   list_knowledge: {label:'查看知识目录', description:'按页列出当前项目的已发布知识。使用 next_offset 查看后续目录。',
     properties:{offset:{type:'integer',minimum:0}}, required:['offset']},
@@ -10,7 +10,7 @@ const schemas = {
     properties:{id:{type:'string'},offset:{type:'integer',minimum:0}}, required:['id','offset']},
   list_resources: {label:'查看资源目录', description:'只读查看项目资源目录，按 next_offset 分页。',
     properties:resourceProperties, required:['kind','path','offset']},
-  read_resource: {label:'阅读资源', description:'只读访问项目资源。日志归档使用 文件名!/路径，知识路径是知识 ID。',
+  read_resource: {label:'阅读资源', description:'只读访问项目资源。日志和任务文件归档使用 文件名!/路径，知识路径是知识 ID。',
     properties:resourceProperties, required:['kind','path','offset']},
   run_command: {label:'运行只读命令', description:'运行允许的只读命令；不支持 shell 语法。',
     properties:{command:{type:'string'},args:{type:'array',items:{type:'string'}}}, required:['command','args']},

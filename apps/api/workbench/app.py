@@ -151,6 +151,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
 
     app.add_middleware(IssueBodyLimit, max_bytes=10 * 1024 * 1024 + 128 * 1024)
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/guest/tasks')
+    app.add_middleware(IssueBodyLimit, max_bytes=10 * 1024 * 1024 + 128 * 1024, path='/api/guest/tasks/with-files')
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues')
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues/', method='PUT', prefix=True)
     app.add_middleware(IssueBodyLimit, max_bytes=512 * 1024, path='/api/knowledge/', prefix=True)

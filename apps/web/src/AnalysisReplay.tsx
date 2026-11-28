@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 type Event = {id:number; attempt?:number; type:string; created_at:number; details:{tool?:string; resource_type?:string; result?:string; duration_ms?:number}}
 type EventPage = {items:Event[]; has_more:boolean}
 const tools:Record<string,string> = {list_resources:'查看资源目录', read_resource:'阅读资源', run_command:'运行只读命令', list_knowledge:'查看知识目录', read_knowledge:'阅读知识'}
-const resources:Record<string,string> = {code:'代码', log:'日志', knowledge:'知识', skill:'Skill'}
+const resources:Record<string,string> = {code:'代码', log:'日志', knowledge:'知识', skill:'Skill', input:'任务文件'}
 
 function describe(event:Event):string {
   if (event.type === 'started') return '开始分析'

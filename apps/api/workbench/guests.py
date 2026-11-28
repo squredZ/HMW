@@ -80,7 +80,7 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
             raise HTTPException(401, 'Guest session required')
         return session[0]
 
-    install_task_routes(app, engine, require_guest, owner_id)
+    install_task_routes(app, engine, require_guest, owner_id, object_root)
 
     @app.post('/api/guest/session')
     def start_guest(request: Request, response: Response):

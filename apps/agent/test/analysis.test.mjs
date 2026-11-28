@@ -17,6 +17,19 @@ test('analysis agent invokes host read tools', async () => {
   assert.equal(result.answer,'ok')
 })
 
+test('analysis agent exposes task file resources to the model', async () => {
+  const faux = fauxProvider(), models = createModels(); models.setProvider(faux.provider)
+  faux.setResponses([fauxAssistantMessage([fauxToolCall('list_resources',{kind:'input',path:'',offset:0})], {stopReason:'toolUse'}),
+    fauxAssistantMessage('{"answer":"ok","citations":[]}')])
+  let context, calls = []
+  await runAnalysisAgent({question:'分析文件'}, faux.getModel(), (model, value, options) => {
+    context = JSON.stringify(value)
+    return models.streamSimple(model, value, options)
+  }, () => 'key', async (name,args) => {calls.push([name,args]); return {entries:[]}})
+  assert.match(context, /"input"/)
+  assert.equal(calls[0][1].kind, 'input')
+})
+
 test('analysis runtime exposes only tools selected for a task', async () => {
   const faux = fauxProvider(), models = createModels(); models.setProvider(faux.provider)
   faux.setResponses([fauxAssistantMessage('{"answer":"ok","citations":[]}')])
