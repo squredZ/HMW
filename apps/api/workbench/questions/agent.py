@@ -207,6 +207,9 @@ class ReadonlyPiAgent:
                 raise AgentError('runtime_unavailable')
             env = self._agent_environment()
             payload = {'question':question, 'history':history, 'settings':self._settings}
+            allowed = getattr(library, 'allowed_tools', None)
+            if allowed is not None:
+                payload['tool_names'] = [name for name in ('list_knowledge','read_knowledge') if name in allowed]
             return run_tool_process([node, '--max-old-space-size=128', str(self._script.with_name('explore.mjs'))], payload, env, library, timeout=self._settings['timeout_seconds'])
         finally:
             self._slots.release()
@@ -219,6 +222,9 @@ class ReadonlyPiAgent:
             if not node:
                 raise AgentError('runtime_unavailable')
             payload = {'question':question, 'settings':self._settings}
+            allowed = getattr(library, 'allowed_tools', None)
+            if allowed is not None:
+                payload['tool_names'] = [name for name in ('list_resources','read_resource','run_command') if name in allowed]
             return run_tool_process([node, '--max-old-space-size=128', str(self._script.with_name('analysis.mjs'))],
                                     payload, self._agent_environment(), library,
                                     timeout=self._settings['timeout_seconds'],

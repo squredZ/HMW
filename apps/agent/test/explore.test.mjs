@@ -4,6 +4,17 @@ import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-work
 import { createModels } from '@earendil-works/pi-ai'
 import { runExploringAgent } from '../explore.mjs'
 
+test('question agent exposes only permitted knowledge tools', async () => {
+  const faux=fauxProvider(); const models=createModels(); models.setProvider(faux.provider)
+  faux.setResponses([fauxAssistantMessage('{"answer":"你好","citations":[]}')])
+  let context
+  await runExploringAgent({question:'你好',tool_names:[]},faux.getModel(),(model,value,options)=>{
+    context=JSON.stringify(value)
+    return models.streamSimple(model,value,options)
+  },()=> 'key',async ()=>({}))
+  assert.doesNotMatch(context,/list_knowledge|read_knowledge/)
+})
+
 test('agent lists and reads knowledge before answering an unrelated phrasing', async () => {
   const faux=fauxProvider(); const models=createModels(); models.setProvider(faux.provider)
   faux.setResponses([

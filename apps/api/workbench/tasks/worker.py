@@ -16,6 +16,7 @@ from workbench.logging_utils import log_event, safe_exception_frames
 from workbench.projects.models import Project
 from workbench.questions.agent import AgentError, load_agent
 from workbench.questions.library import ProjectLibrary
+from workbench.tool_catalog import effective_tools
 
 logger = logging.getLogger('workbench.tasks')
 
@@ -41,12 +42,17 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
         started = time.monotonic()
         log_event(logger, logging.INFO, 'tasks', 'task_started', task_id=lease.job_id, project_id=project_id,
                   request_id=request_id, worker_id=worker_id, lease_token=lease.token)
+        policy_version = None
         try:
             if config_path is None:
                 raise AgentError('model_not_configured')
             agent = load_agent(config_path)
             if agent is None:
                 raise AgentError('model_not_configured')
+            with Session(engine) as db:
+                policy_version, allowed_tools = effective_tools(db, project_id)
+            if not set(definition['tools']).issubset(allowed_tools):
+                raise AgentError('tool_unavailable')
             library = ProjectLibrary(engine, owner_id, project_id, storage_root, 50 * 1024 * 1024,
                                      allowed_modules=definition['knowledge_modules'])
             tools = AnalysisReadTools(library=library)
@@ -65,9 +71,13 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
                       request_id=request_id, worker_id=worker_id, error_type=type(exc).__name__, frames=safe_exception_frames(exc))
             state, result = 'failed', {'reason':'resource_unavailable'}
         with Session(engine) as db, db.begin():
-            project = db.scalar(select(Project.id).where(Project.id == project_id, Project.owner == owner_id).with_for_update())
-            if project is None:
+            # This write lock is also used by policy mutations; no external call occurs while held.
+            project = db.execute(update(Project).where(Project.id == project_id, Project.owner == owner_id)
+                                 .values(name=Project.name)).rowcount
+            if not project:
                 state, result = 'failed', {'reason':'project_unavailable'}
+            elif state == 'completed' and effective_tools(db, project_id)[0] != policy_version:
+                state, result = 'failed', {'reason':'tool_policy_changed'}
             updated = db.execute(update(Job).where(*queue._owned(lease, datetime.now(timezone.utc).timestamp()))
                                  .values(state=state, result=result, expires_at=None)).rowcount
         log_event(logger, logging.INFO if updated else logging.WARNING, 'tasks', 'task_finished', task_id=lease.job_id,

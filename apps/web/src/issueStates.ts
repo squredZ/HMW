@@ -8,6 +8,7 @@ const analysisReasons: Record<string,string> = {
   skill_root_unavailable:'技能目录不可用，请联系负责人检查配置。',
   skill_limit:'匹配的 Skill 过多或内容过长，请联系负责人调整。',
   skill_changed:'分析期间 Skill 已变更，请重新发起分析。',
+  tool_policy_changed:'分析期间工具配置已变更，请重新发起分析。',
   log_integrity_failed:'日志校验失败，请重新提交问题和日志。',
   context_limit:'分析内容超过模型上下文限制，请缩小日志范围后重试。',
   timeout:'分析超时，请稍后重试。',

@@ -33,6 +33,7 @@ from workbench.knowledge.modules import module_name
 from workbench.guests import install_guest_routes
 from workbench.knowledge.upload_limit import UploadLimitMiddleware
 from workbench.task_definitions import install_task_definition_routes
+from workbench.tool_catalog import install_tool_catalog_routes
 
 
 class ProjectInput(BaseModel):
@@ -153,6 +154,8 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues')
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues/', method='PUT', prefix=True)
     app.add_middleware(IssueBodyLimit, max_bytes=512 * 1024, path='/api/knowledge/', prefix=True)
+    app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/projects/', prefix=True, suffix='/tools')
+    app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/projects/', method='PUT', prefix=True, contains='/tools/')
     app.add_middleware(UploadLimitMiddleware, max_body_bytes=max_file_bytes * max_batch_files + 1024 * 1024)
     install_request_logging(app)
     sessions = SessionStore()
@@ -530,6 +533,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
 
     install_knowledge_routes(app, engine, actor, object_root, max_file_bytes, max_batch_files)
     install_task_definition_routes(app, engine, actor)
+    install_tool_catalog_routes(app, engine, actor)
     install_guest_routes(app, engine, dev_users, object_root, max_file_bytes, Status, StatusVersion)
     return app
 

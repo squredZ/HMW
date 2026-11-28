@@ -21,6 +21,7 @@ from workbench.questions.library import ProjectLibrary
 from workbench.issues.read_tools import AnalysisReadTools
 from workbench.logging_utils import log_event, safe_exception_frames
 from workbench.audit import AuditEvent
+from workbench.tool_catalog import effective_tools
 
 logger = logging.getLogger('workbench.issue_analysis')
 _windows_warning_lock = threading.Lock()
@@ -138,6 +139,7 @@ def process_analysis_one(engine, storage_root: Path, config_path: Path | None, w
         project_id = None
         tools = None
         skills = None
+        policy_version = None
         try:
             with Session(engine) as db:
                 row = db.execute(select(Issue, IssueAttachment, IssueDetail, Project)
@@ -181,6 +183,8 @@ def process_analysis_one(engine, storage_root: Path, config_path: Path | None, w
                                  'analysis_id':run_id, 'issue_id':issue_id, 'worker_id':worker_id}
             with Session(engine) as db:
                 skills = matched_skills(db, project_id, module)
+                policy_version, allowed = effective_tools(db, project_id)
+            tools.allowed_tools = allowed.intersection({'list_resources', 'read_resource', 'run_command'})
             log_event(logger, logging.INFO, 'issue_analysis', 'skills_matched', analysis_id=run_id,
                       issue_id=issue_id, project_id=project_id, request_id=request_id, worker_id=worker_id,
                       skill_count=len(skills))
@@ -209,9 +213,13 @@ def process_analysis_one(engine, storage_root: Path, config_path: Path | None, w
                 # Skill registration and retirement acquire this same project lock.
                 # It is never held while the model or filesystem is accessed.
                 if state == 'completed':
-                    db.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
+                    db.execute(update(Project).where(Project.id == project_id).values(name=Project.name))
                 updated = db.execute(update(IssueAnalysis).where(IssueAnalysis.id == run_id, IssueAnalysis.state == 'running')
                                      .values(state=state, report=report, reason=reason)).rowcount
+                if updated == 1 and state == 'completed':
+                    if effective_tools(db, project_id)[0] != policy_version:
+                        state, report, reason = 'failed', None, 'tool_policy_changed'
+                        db.execute(update(IssueAnalysis).where(IssueAnalysis.id == run_id).values(state=state, report=report, reason=reason))
                 if updated == 1 and state == 'completed':
                     try:
                         unchanged = matched_skills(db, project_id, module) == skills

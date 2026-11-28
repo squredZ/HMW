@@ -7,6 +7,7 @@ type TaskType = {id:string; name:string; inputs:Input[]}
 type Task = {id:string; project_id:string; name:string; state:string; report:string | null; reason:string | null; created_at:number}
 type Page = {items:Task[]; has_more:boolean}
 const labels:Record<string,string> = {queued:'排队中',running:'运行中',completed:'已完成',failed:'失败'}
+const failureReasons:Record<string,string> = {tool_unavailable:'任务需要的工具不可用，请联系负责人。', tool_policy_changed:'工具配置已变化，请重新提交任务。'}
 
 export default function GuestTasks({projects}:{projects:Project[]}) {
   const [page,setPage] = useState<Page | null>(null)
@@ -77,7 +78,7 @@ export default function GuestTasks({projects}:{projects:Project[]}) {
   return <section className="card issue-board"><div className="issue-board-header"><div><h2>DIY 任务</h2><p>选择项目和任务类型，提交输入并查看共享报告。</p></div><div className="actions"><button type="button" className="secondary" onClick={()=>setRevision(value=>value+1)}>刷新任务</button><button type="button" ref={opener} onClick={()=>{setMessage('');setOpen(true)}}>登记任务</button></div></div>
     {message && !open && <p role="status">{message}</p>}
     {page && page.items.length === 0 && <p>暂无任务。</p>}
-    {page && page.items.length > 0 && <div className="issue-table-scroll"><table className="issue-table"><thead><tr><th>任务</th><th>项目</th><th>状态</th><th>报告</th></tr></thead><tbody>{page.items.map(item=><tr key={item.id}><td>{item.name}</td><td>{projects.find(project=>project.id === item.project_id)?.name ?? '项目'}</td><td>{labels[item.state] ?? item.state}</td><td>{item.report ? <details><summary>查看报告</summary><pre>{item.report}</pre></details> : item.state === 'failed' ? '分析失败，请联系负责人。' : '尚未生成'}</td></tr>)}</tbody></table></div>}
+    {page && page.items.length > 0 && <div className="issue-table-scroll"><table className="issue-table"><thead><tr><th>任务</th><th>项目</th><th>状态</th><th>报告</th></tr></thead><tbody>{page.items.map(item=><tr key={item.id}><td>{item.name}</td><td>{projects.find(project=>project.id === item.project_id)?.name ?? '项目'}</td><td>{labels[item.state] ?? item.state}</td><td>{item.report ? <details><summary>查看报告</summary><pre>{item.report}</pre></details> : item.state === 'failed' ? failureReasons[item.reason ?? ''] ?? '分析失败，请联系负责人。' : '尚未生成'}</td></tr>)}</tbody></table></div>}
     {page && <div className="actions"><button type="button" className="secondary" disabled={offset === 0} onClick={()=>setOffset(value=>Math.max(0,value-50))}>上一页</button><button type="button" className="secondary" disabled={!page.has_more || offset >= 10000} onClick={()=>setOffset(value=>value+50)}>下一页</button></div>}
     {open && createPortal(<div className="issue-dialog-backdrop" onMouseDown={event=>{if(event.target === event.currentTarget && !busy) setOpen(false)}}><div ref={dialog} className="card issue-dialog task-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="task-submit-title" tabIndex={-1} onKeyDown={dialogKey}>
       <h2 id="task-submit-title">登记任务</h2><p>提交后所有访客均可查看报告。</p><form onSubmit={submit}>

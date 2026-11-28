@@ -22,3 +22,9 @@ it('registers a configured text task and displays its report', async ()=>{
   expect(JSON.parse(fetcher.mock.calls.find(([,options])=>options?.method === 'POST')![1]!.body as string)).toEqual({project_id:'p',task_type_id:'t',inputs:{change:'修复错误'}})
   expect(await screen.findByText('# 结果')).toBeTruthy()
 })
+
+it('explains when the project tool policy changes', async ()=>{
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[{id:'run',project_id:'p',name:'检视',state:'failed',report:null,reason:'tool_policy_changed',created_at:1}],has_more:false}))))
+  render(<GuestTasks projects={[{id:'p',name:'项目'}]} />)
+  expect(await screen.findByText('工具配置已变化，请重新提交任务。')).toBeTruthy()
+})

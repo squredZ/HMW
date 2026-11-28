@@ -5,6 +5,18 @@ import App from './App'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
+it('opens tool management from owner navigation', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({csrf_token:'token'})))
+    .mockResolvedValueOnce(new Response('null')).mockResolvedValueOnce(new Response(JSON.stringify([{id:'p1',name:'项目一',role:'owner'}]))))
+  render(<App initialMode="owner" />)
+  fireEvent.change(screen.getByLabelText('账号'),{target:{value:'owner'}})
+  fireEvent.change(screen.getByLabelText('密码'),{target:{value:'password'}})
+  fireEvent.click(screen.getByRole('button',{name:'登录'}))
+  fireEvent.click(await screen.findByRole('button',{name:'工具管理'}))
+  expect(screen.getByRole('heading',{name:'工具管理',level:2})).toBeTruthy()
+  expect(screen.getByRole('button',{name:'项目一'})).toBeTruthy()
+})
+
 it('opens skill management from its own navigation entry', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({csrf_token:'token'})))
     .mockResolvedValueOnce(new Response('null')).mockResolvedValueOnce(new Response(JSON.stringify([{id:'p1',name:'项目一',role:'owner'}]))))

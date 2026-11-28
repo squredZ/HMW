@@ -13,6 +13,7 @@ from workbench.jobs.models import Job
 from workbench.logging_utils import log_event
 from workbench.projects.models import Project
 from workbench.task_definitions import TaskDefinition, serialize
+from workbench.tool_catalog import effective_tools
 
 logger = logging.getLogger('workbench.tasks')
 
@@ -39,7 +40,9 @@ def install_task_routes(app, engine, require_guest, owner_id):
                 raise HTTPException(404, 'Not found')
             rows = db.scalars(select(TaskDefinition).where(TaskDefinition.project_id == project_id,
                               TaskDefinition.enabled.is_(True)).order_by(TaskDefinition.name, TaskDefinition.id).limit(100)).all()
-            return {'items':[{'id':row.id, 'name':row.name, 'inputs':row.inputs} for row in rows if supported(row)]}
+            _, allowed_tools = effective_tools(db, project_id)
+            return {'items':[{'id':row.id, 'name':row.name, 'inputs':row.inputs} for row in rows
+                             if supported(row) and set(row.tools).issubset(allowed_tools)]}
 
     @app.post('/api/guest/tasks', status_code=202)
     def submit_task(payload: TaskSubmission, request: Request):
@@ -50,7 +53,8 @@ def install_task_routes(app, engine, require_guest, owner_id):
                                    Project.owner == owner_id, TaskDefinition.enabled.is_(True)).with_for_update())
             if row is None:
                 raise HTTPException(404, 'Not found')
-            if not supported(row):
+            _, allowed_tools = effective_tools(db, payload.project_id)
+            if not supported(row) or not set(row.tools).issubset(allowed_tools):
                 raise HTTPException(409, 'Task type is not available yet')
             fields = {item['key']:item for item in row.inputs}
             if (set(payload.inputs) - set(fields) or

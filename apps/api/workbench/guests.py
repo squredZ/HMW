@@ -36,6 +36,7 @@ from workbench.questions.conversation import ConversationStore, ConversationBusy
 from workbench.questions.agent import AgentError, validate_answer
 from workbench.questions.library import ProjectLibrary
 from workbench.tasks.routes import install_task_routes
+from workbench.tool_catalog import effective_tools
 
 
 question_logger = logging.getLogger('workbench.questions')
@@ -317,9 +318,14 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
             except ConversationBusy as exc:
                 raise HTTPException(409, 'Conversation is busy') from exc
         finished = False
+        restricted_knowledge = False
         try:
             if agent is not None and hasattr(agent, 'explore'):
                 library = ProjectLibrary(engine, owner_id, payload.project_id, object_root, max_file_bytes)
+                with Session(engine) as db:
+                    policy_version, allowed = effective_tools(db, payload.project_id)
+                library.allowed_tools = allowed.intersection({'list_knowledge', 'read_knowledge'})
+                restricted_knowledge = 'read_knowledge' not in library.allowed_tools
                 library.log_context = {'request_id':request.state.request_id, 'project_id':payload.project_id}
                 library.cancelled = cancelled
                 if progress:
@@ -336,7 +342,7 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
                               request_id=request.state.request_id, project_id=payload.project_id)
                     # Previous answers may cite sources that have since been withdrawn.
                     safe_history = [{'question':turn['question'],
-                                     'answer':turn['answer'] if library.history_is_current(turn.get('sources', [])) else ''}
+                                     'answer':turn['answer'] if (not restricted_knowledge or not turn.get('sources')) and library.history_is_current(turn.get('sources', [])) else ''}
                                     for turn in history]
                     if progress:
                         progress('thinking')
@@ -351,6 +357,11 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
                            for turn, original in zip(safe_history, history)):
                         raise HTTPException(409, 'Knowledge availability changed; retry')
                     evidence = library.verified_evidence()
+                    with Session(engine) as db, db.begin():
+                        project = db.execute(update(Project).where(Project.id == payload.project_id, Project.owner == owner_id)
+                                             .values(name=Project.name)).rowcount
+                        if not project or effective_tools(db, payload.project_id)[0] != policy_version:
+                            raise HTTPException(409, 'Tool availability changed; retry')
                     candidate = validate_answer(generated, len(evidence), getattr(agent, 'max_answer_chars', 4000))
                     result = {'kind':'generated', 'message':candidate['answer'],
                               'citations':candidate['citations'], 'ungrounded':not bool(candidate['citations']),
@@ -382,7 +393,7 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
             if history:
                 search_query += ' ' + ' '.join(turn['question'] for turn in history[-2:])
             result = guest_extract(engine, owner_id, payload.project_id, search_query, object_root, max_file_bytes,
-                                   include_context=agent is not None or agent_failed, project_published=agent is not None or agent_failed,
+                                   include_context=agent is not None or agent_failed, project_published=(agent is not None or agent_failed) and not restricted_knowledge,
                                    priority_question=payload.question)
             if agent_failed:
                 result['agent_unavailable'] = True
