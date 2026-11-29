@@ -20,7 +20,22 @@ it('registers a configured text task and displays its report', async ()=>{
   fireEvent.click(screen.getByRole('button',{name:'提交任务'}))
   await waitFor(()=>expect(fetcher.mock.calls.some(([,options])=>options?.method === 'POST')).toBe(true))
   expect(JSON.parse(fetcher.mock.calls.find(([,options])=>options?.method === 'POST')![1]!.body as string)).toEqual({project_id:'p',task_type_id:'t',inputs:{change:'修复错误'}})
-  expect(await screen.findByText('# 结果')).toBeTruthy()
+  fireEvent.click(await screen.findByText('查看报告'))
+  expect(await screen.findByRole('heading',{name:'结果'})).toBeTruthy()
+})
+
+it('renders Markdown reports without activating HTML, unsafe links or remote images', async ()=>{
+  const report = '# 检视报告\n\n- **风险**\n\n| 项目 | 结果 |\n| --- | --- |\n| 结算 | 异常 |\n\n<script>alert(1)</script>\n\n[危险链接](javascript:alert(1))\n\n[文档](https://example.com/)\n\n![外部图片](https://example.com/a.png)'
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[{id:'run',project_id:'p',name:'检视',state:'completed',report,created_at:1}],has_more:false}))))
+  render(<GuestTasks projects={[{id:'p',name:'项目'}]} />)
+  fireEvent.click(await screen.findByText('查看报告'))
+  expect(await screen.findByRole('heading',{name:'检视报告'})).toBeTruthy()
+  expect(screen.getByText('风险').tagName).toBe('STRONG')
+  expect(document.querySelector('.markdown-report table')?.textContent).toContain('结算')
+  expect(screen.getByRole('link',{name:'文档'}).getAttribute('rel')).toBe('noopener noreferrer')
+  expect(document.querySelector('script')).toBeNull()
+  expect(document.querySelector('img')).toBeNull()
+  expect(document.querySelector('a[href^="javascript:"]')).toBeNull()
 })
 
 it('explains when the project tool policy changes', async ()=>{
