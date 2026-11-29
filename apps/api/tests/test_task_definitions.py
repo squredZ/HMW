@@ -64,6 +64,40 @@ def test_task_definition_normalizes_knowledge_modules_and_rejects_invalid_labels
         assert client.post(url,headers=headers(),json={**definition(),'knowledge_modules':['ＮＥＴ','NET']}).status_code == 422
 
 
+def test_task_availability_explains_why_visitors_cannot_select_it(tmp_path):
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True, dev_users={'owner':'password'})
+    with TestClient(app) as owner, TestClient(app) as guest:
+        project = owner.post('/api/projects',headers=headers(),json={'name':'项目'}).json()['id']
+        url = f'/api/projects/{project}/task-definitions'
+        body = {'name':'检查','prompt':'检查','enabled':False,'inputs':[], 'tools':[],
+                'knowledge_modules':[],'skill_ids':[],'code_repository_ids':[]}
+        task = owner.post(url,headers=headers(),json=body).json()['id']
+        diagnostic = f'{url}/{task}/availability'
+        assert owner.get(diagnostic,headers=headers()).json() == {'available':False,'reason':'disabled'}
+        assert owner.get(diagnostic,headers=headers('other')).status_code == 404
+        assert guest.get(diagnostic).status_code == 401
+        body['enabled'] = True
+        body['skill_ids'] = ['missing']
+        assert owner.put(f'{url}/{task}',headers=headers(),json={**body,'expected_version':1}).status_code == 200
+        assert owner.get(diagnostic,headers=headers()).json()['reason'] == 'skill_unavailable'
+        body['skill_ids'] = []
+        body['inputs'] = [{'key':'log','label':'日志','kind':'file','required':True}]
+        assert owner.put(f'{url}/{task}',headers=headers(),json={**body,'expected_version':2}).status_code == 200
+        assert owner.get(diagnostic,headers=headers()).json()['reason'] == 'resource_tools_required'
+        body['tools'] = ['list_resources','read_resource']
+        assert owner.put(f'{url}/{task}',headers=headers(),json={**body,'expected_version':3}).status_code == 200
+        assert owner.get(diagnostic,headers=headers()).json() == {'available':True,'reason':None}
+        body['code_repository_ids'] = ['missing']
+        assert owner.put(f'{url}/{task}',headers=headers(),json={**body,'expected_version':4}).status_code == 200
+        assert owner.get(diagnostic,headers=headers()).json()['reason'] == 'code_repository_unavailable'
+        body['code_repository_ids'] = []
+        assert owner.put(f'{url}/{task}',headers=headers(),json={**body,'expected_version':5}).status_code == 200
+        assert owner.post(f'/api/projects/{project}/tools',headers=headers(),json={'name':'list_knowledge','label':'查看知识'}).status_code == 201
+        assert owner.get(diagnostic,headers=headers()).json()['reason'] == 'tool_unavailable'
+        guest.post('/api/guest/session')
+        assert guest.get(f'/api/guest/projects/{project}/task-types').json()['items'] == []
+
+
 def test_concurrent_task_definition_updates_only_one_version_wins(tmp_path):
     app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True)
     with TestClient(app) as client:

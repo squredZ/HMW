@@ -73,6 +73,18 @@ it('selects known knowledge modules while retaining a manually entered module', 
   expect(JSON.parse(fetcher.mock.calls[2][1].body).knowledge_modules).toEqual(['手工模块','订单结算'])
 })
 
+it('explains why a task type is unavailable to visitors', async () => {
+  const item = {id:'t',version:1,name:'检视',prompt:'检查',enabled:true,inputs:[],tools:[],knowledge_modules:[],skill_ids:[],code_repository_ids:[]}
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[item],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({available:false,reason:'skill_unavailable'})))
+  vi.stubGlobal('fetch',fetcher)
+  render(<TaskDefinitionManager csrf="csrf" projects={[{id:'p',name:'项目',role:'owner'}]} />)
+  fireEvent.change(screen.getByLabelText('编排项目'),{target:{value:'p'}})
+  fireEvent.click(await screen.findByRole('button',{name:'检查可用性 检视'}))
+  expect(await screen.findByText('任务需要的 Skill 不可用或不属于当前项目。')).toBeTruthy()
+  expect(fetcher.mock.calls[1][0]).toBe('/api/projects/p/task-definitions/t/availability')
+})
+
 it('saves selected project repositories without manual identifiers', async () => {
   const fetcher=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
     .mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'r1',name:'工程',enabled:true}],has_more:false})))

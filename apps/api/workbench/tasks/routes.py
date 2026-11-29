@@ -15,16 +15,14 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
 from workbench.audit import record_audit
-from workbench.code_repositories import selected_repositories
 from workbench.jobs.models import Job
 from workbench.issues.read_tools import AnalysisReadTools
 from workbench.logging_utils import log_event
 from workbench.projects.models import Project
 from workbench.task_definitions import TaskDefinition, serialize
 from workbench.tool_catalog import effective_tools
-from workbench.tasks.skills import selected_skills
+from workbench.tasks.availability import unavailable_reason
 from workbench.tasks.models import TaskEvent, TaskSubmissionKey
-from workbench.questions.agent import AgentError
 
 logger = logging.getLogger('workbench.tasks')
 
@@ -34,20 +32,6 @@ class TaskSubmission(BaseModel):
     project_id: str = Field(min_length=1, max_length=64)
     task_type_id: str = Field(min_length=1, max_length=64)
     inputs: dict[str, str] = Field(max_length=20)
-
-
-def supported(db, row):
-    # Unsupported resources are hidden until their access and upload lifecycle is implemented.
-    if any(item.get('kind') not in ('text', 'file') for item in row.inputs):
-        return False
-    if (row.code_repository_ids or any(item['kind'] == 'file' for item in row.inputs)) and not {'list_resources', 'read_resource'}.issubset(row.tools):
-        return False
-    try:
-        selected_skills(db, row.project_id, row.skill_ids)
-        selected_repositories(db, row.project_id, row.code_repository_ids)
-    except AgentError:
-        return False
-    return True
 
 
 def install_task_routes(app, engine, require_guest, owner_id, object_root: Path):
@@ -82,7 +66,7 @@ def install_task_routes(app, engine, require_guest, owner_id, object_root: Path)
                               TaskDefinition.enabled.is_(True)).order_by(TaskDefinition.name, TaskDefinition.id).limit(100)).all()
             _, allowed_tools = effective_tools(db, project_id)
             return {'items':[{'id':row.id, 'name':row.name, 'inputs':row.inputs} for row in rows
-                             if supported(db, row) and set(row.tools).issubset(allowed_tools)]}
+                             if unavailable_reason(db, row, allowed_tools) is None]}
 
     def enqueue(payload: TaskSubmission, request: Request, visitor: str, files: dict, key: str | None, file_identity: dict):
         fingerprint = {'project_id':payload.project_id, 'task_type_id':payload.task_type_id,
@@ -129,7 +113,7 @@ def install_task_routes(app, engine, require_guest, owner_id, object_root: Path)
             if row is None:
                 raise HTTPException(404, 'Not found')
             _, allowed_tools = effective_tools(db, payload.project_id)
-            if not supported(db, row) or not set(row.tools).issubset(allowed_tools):
+            if unavailable_reason(db, row, allowed_tools) is not None:
                 raise HTTPException(409, 'Task type is not available yet')
             fields = {item['key']:item for item in row.inputs}
             text_fields = {key:item for key, item in fields.items() if item['kind'] == 'text'}

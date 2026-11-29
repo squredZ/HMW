@@ -15,6 +15,13 @@ const tools = [
 ] as const
 const emptyDraft = ():Draft => ({name:'',prompt:'',enabled:false,inputs:[],tools:[],knowledge_modules:[],skill_ids:[],code_repository_ids:[]})
 const lines = (value:string) => value.split('\n').map(item=>item.trim()).filter(Boolean)
+const availabilityMessages:Record<string,string> = {
+  disabled:'任务类型未启用。', input_unsupported:'任务包含当前不支持的输入类型。',
+  resource_tools_required:'文件或代码库需要同时启用查看资源目录和阅读资源工具。',
+  skill_unavailable:'任务需要的 Skill 不可用或不属于当前项目。', skill_limit:'任务选择的 Skill 超出数量或大小限制。',
+  code_repository_unavailable:'任务需要的代码库不可用或不属于当前项目。',
+  tool_unavailable:'项目工具管理未开放任务所需的工具。', resource_unavailable:'任务资源不可用，请检查配置。',
+}
 
 export default function TaskDefinitionManager({csrf, projects}:{csrf:string; projects:Project[]}) {
   const [project, setProject] = useState('')
@@ -26,6 +33,7 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [deleting, setDeleting] = useState<Definition | null>(null)
+  const [availability, setAvailability] = useState<{id:string; text:string} | null>(null)
   const pending = useRef<AbortController | null>(null)
   const dialog = useRef<HTMLDivElement | null>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
@@ -33,7 +41,7 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
   useEffect(() => {
     if (!project) return
     const controller = new AbortController()
-    setPage(null)
+    setPage(null); setAvailability(null)
     void fetch(`/api/projects/${encodeURIComponent(project)}/task-definitions?limit=50&offset=${offset}`, {credentials:'same-origin',signal:controller.signal})
       .then(response=>{if (!response.ok) throw new Error(); return response.json()})
       .then(data=>{if (!controller.signal.aborted) setPage(data)})
@@ -93,6 +101,19 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
     } catch (error) { if (!controller.signal.aborted) setMessage((error as Error).message || '删除失败，请重试。') }
     finally { if (!controller.signal.aborted) setBusy(false) }
   }
+  async function checkAvailability(item:Definition) {
+    if (busy) return
+    setBusy(true); setAvailability(null); setMessage('')
+    const controller = new AbortController(); pending.current = controller
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(project)}/task-definitions/${encodeURIComponent(item.id)}/availability`,
+        {credentials:'same-origin',signal:controller.signal})
+      if (!response.ok) throw new Error()
+      const result:{available:boolean;reason:string | null} = await response.json()
+      if (!controller.signal.aborted) setAvailability({id:item.id, text:result.available ? '配置检查通过；访客列表有数量限制，运行仍依赖模型及资源状态。' : availabilityMessages[result.reason ?? ''] ?? '任务配置不可用，请检查资源和工具。'})
+    } catch { if (!controller.signal.aborted) setMessage('可用性检查失败，请重新加载后重试。') }
+    finally { if (!controller.signal.aborted) setBusy(false) }
+  }
   function edit(item:Definition) {
     const {id: _id, version: _version, ...values} = item
     setEditing(item); setDraft(values); setMessage('')
@@ -104,7 +125,7 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
     </select></label>
     {project && <><div className="actions"><button type="button" disabled={busy} onClick={()=>{setEditing(null);setDraft(emptyDraft());setMessage('')}}>新建任务类型</button>
       <button type="button" className="secondary" disabled={busy} onClick={()=>setRevision(value=>value+1)}>刷新配置</button></div>
-      {page && <>{page.items.length === 0 && <p>暂无任务类型。</p>}<ul>{page.items.map(item=><li key={item.id}>{item.name} · {item.enabled ? '已启用' : '未启用'} · 版本 {item.version} <button type="button" className="secondary" disabled={busy} onClick={()=>edit(item)}>编辑 {item.name}</button> <button type="button" className="secondary" disabled={busy} onClick={()=>setDeleting(item)}>删除 {item.name}</button></li>)}</ul>
+      {page && <>{page.items.length === 0 && <p>暂无任务类型。</p>}<ul>{page.items.map(item=><li key={item.id}>{item.name} · {item.enabled ? '已启用' : '未启用'} · 版本 {item.version} <button type="button" className="secondary" disabled={busy} onClick={()=>edit(item)}>编辑 {item.name}</button> <button type="button" className="secondary" disabled={busy} onClick={()=>void checkAvailability(item)}>检查可用性 {item.name}</button> <button type="button" className="secondary" disabled={busy} onClick={()=>setDeleting(item)}>删除 {item.name}</button>{availability?.id === item.id && <p role="status">{availability.text}</p>}</li>)}</ul>
         <div className="actions"><button type="button" className="secondary" disabled={busy || offset === 0} onClick={()=>setOffset(value=>Math.max(0,value-50))}>上一页</button><button type="button" className="secondary" disabled={busy || !page.has_more || offset >= 10000} onClick={()=>setOffset(value=>value+50)}>下一页</button></div></>}
     </>}
     {draft && <form onSubmit={save}><h3>{editing ? '编辑任务类型' : '新建任务类型'}</h3>

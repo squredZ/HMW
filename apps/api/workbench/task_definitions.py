@@ -13,6 +13,7 @@ from workbench.db import Base
 from workbench.logging_utils import log_event
 from workbench.knowledge.modules import module_name
 from workbench.projects.models import ProjectMember
+from workbench.tasks.availability import unavailable_reason
 
 logger = logging.getLogger('workbench.task_definitions')
 ToolName = Literal['list_resources', 'read_resource', 'run_command', 'list_knowledge', 'read_knowledge']
@@ -112,6 +113,22 @@ def install_task_definition_routes(app, engine, actor):
             if row is None or row.project_id != project_id:
                 raise HTTPException(404, 'Not found')
             return serialize(row)
+
+    @app.get('/api/projects/{project_id}/task-definitions/{task_id}/availability')
+    def task_availability(project_id: str, task_id: str, request: Request, response: Response,
+                          x_user_id: str | None = Header(default=None), x_principal_type: str | None = Header(default=None)):
+        # Imported here because the tool registry uses TaskDefinition's ToolName type.
+        from workbench.tool_catalog import effective_tools
+        user = actor(request, x_user_id, x_principal_type, None)
+        response.headers['Cache-Control'] = 'no-store'
+        with Session(engine) as db:
+            authorize(db, project_id, user)
+            row = db.get(TaskDefinition, task_id)
+            if row is None or row.project_id != project_id:
+                raise HTTPException(404, 'Not found')
+            _, allowed_tools = effective_tools(db, project_id)
+            reason = unavailable_reason(db, row, allowed_tools)
+            return {'available':reason is None, 'reason':reason}
 
     @app.post('/api/projects/{project_id}/task-definitions', status_code=201)
     def create_definition(project_id: str, payload: DefinitionInput, request: Request,
