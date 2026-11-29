@@ -58,6 +58,7 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
         policy_version = None
         skills = None
         repositories = None
+        tools = None
         try:
             def emit_event(event_type, details):
                 with Session(engine) as db, db.begin():
@@ -132,10 +133,14 @@ def process_task_one(engine, storage_root: Path, config_path: Path | None, worke
                     unchanged = False
                 if not unchanged:
                     state, result = 'failed', {'reason':'code_repository_changed'}
+            usage = getattr(tools, 'token_usage', None)
+            if usage is not None:
+                result['usage'] = {**usage, 'partial':True} if state == 'failed' else usage
             updated = db.execute(update(Job).where(*queue._owned(lease, datetime.now(timezone.utc).timestamp()))
                                  .values(state=state, result=result, expires_at=None)).rowcount
             if updated:
-                add_task_event(db, lease, state, {'reason':result['reason']} if result.get('reason') else {})
+                details = {key:result[key] for key in ('reason', 'usage') if key in result}
+                add_task_event(db, lease, state, details)
         log_event(logger, logging.INFO if updated else logging.WARNING, 'tasks', 'task_finished', task_id=lease.job_id,
                   project_id=project_id, request_id=request_id, worker_id=worker_id, lease_token=lease.token,
                   state=state if updated else 'stale', reason=result.get('reason'), duration_ms=round((time.monotonic()-started)*1000, 2))

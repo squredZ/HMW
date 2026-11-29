@@ -6,6 +6,42 @@ from workbench.app import create_app
 from workbench.tasks import worker
 
 
+def test_task_usage_is_saved_per_attempt_and_shared(tmp_path, monkeypatch):
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+    from workbench.jobs.models import Job
+    from workbench.questions.agent import AgentError
+
+    root = tmp_path / 'objects'
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', dev_users={'owner':'password'}, storage_root=root)
+    config = tmp_path / 'config.toml'; config.write_text('')
+    usage = {'input':10, 'output':5, 'cache_read':2, 'cache_write':0, 'total':17, 'partial':False}
+    class Agent:
+        def run_task(self, question, tools, *, prompt, tool_names):
+            tools.token_usage = usage
+            if fail[0]:
+                raise AgentError('provider_unavailable')
+            return {'answer':'报告', 'citations':[]}
+    fail = [False]
+    monkeypatch.setattr(worker, 'load_agent', lambda _:Agent())
+    with TestClient(app) as owner, TestClient(app) as guest, TestClient(app) as other:
+        csrf = {'X-CSRF-Token':owner.post('/api/dev/session', json={'username':'owner','password':'password'}).json()['csrf_token']}
+        project = owner.post('/api/projects', headers=csrf, json={'name':'项目'}).json()['id']
+        definition = {'name':'检视','prompt':'分析','enabled':True,'inputs':[],'tools':[],
+                      'knowledge_modules':[],'skill_ids':[],'code_repository_ids':[]}
+        task_type = owner.post(f'/api/projects/{project}/task-definitions', headers=csrf, json=definition).json()['id']
+        guest.post('/api/guest/session'); other.post('/api/guest/session')
+        task_id = guest.post('/api/guest/tasks', json={'project_id':project,'task_type_id':task_type,'inputs':{}}).json()['id']
+        assert worker.process_task_one(app.state.engine, root, config, 'worker')
+        assert other.get('/api/guest/tasks/' + task_id).json()['usage'] == usage
+        with Session(app.state.engine) as db, db.begin():
+            db.execute(update(Job).where(Job.id == task_id).values(state='queued', expires_at=None))
+        fail[0] = True
+        assert worker.process_task_one(app.state.engine, root, config, 'worker')
+        assert other.get('/api/guest/tasks/' + task_id).json()['usage'] == {**usage, 'partial':True}
+        events = other.get(f'/api/guest/tasks/{task_id}/events').json()['items']
+        terminals = [event for event in events if event['type'] in ('completed','failed')]
+        assert [(event['attempt'], event['details']['usage']) for event in terminals] == [(1, usage), (2, {**usage, 'partial':True})]
 def test_guest_task_executes_snapshot_and_shares_report(tmp_path, monkeypatch):
     root = tmp_path / 'objects'
     app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', dev_users={'owner':'password'}, storage_root=root)
@@ -144,6 +180,7 @@ def test_stale_task_worker_cannot_append_replay_or_complete(tmp_path, monkeypatc
     config = tmp_path / 'config.toml'; config.write_text('')
     class Agent:
         def run_task(self, question, tools, *, prompt, tool_names):
+            tools.token_usage = {'input':10,'output':5,'cache_read':0,'cache_write':0,'total':15,'partial':False}
             with Session(app.state.engine) as db, db.begin():
                 db.execute(update(Job).where(Job.id == task_id).values(token=Job.token + 1))
             tools.emit_event({'tool':'read_knowledge', 'result':'completed'})
@@ -160,7 +197,7 @@ def test_stale_task_worker_cannot_append_replay_or_complete(tmp_path, monkeypatc
         events = guest.get(f'/api/guest/tasks/{task_id}/events').json()['items']
         assert [event['type'] for event in events] == ['started']
         task = guest.get(f'/api/guest/tasks/{task_id}').json()
-        assert task['state'] == 'running' and task['report'] is None
+        assert task['state'] == 'running' and task['report'] is None and task['usage'] is None
 
 
 def test_task_replay_retains_only_latest_thousand_events(tmp_path, monkeypatch):

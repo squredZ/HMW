@@ -31,14 +31,22 @@ it('explains when the project tool policy changes', async ()=>{
 
 it('shows the shared task execution history', async ()=>{
   const fetcher = vi.fn((url:string)=>Promise.resolve(new Response(JSON.stringify(url.includes('/events?')
-    ? {items:[{id:1,attempt:2,type:'started',created_at:1,details:{}},{id:2,attempt:2,type:'completed',created_at:2,details:{}}],has_more:false}
+    ? {items:[{id:1,attempt:2,type:'started',created_at:1,details:{}},{id:2,attempt:2,type:'completed',created_at:2,details:{usage:{input:10,output:5,cache_read:2,cache_write:0,total:17,partial:false}}}],has_more:false}
     : {items:[{id:'run',project_id:'p',name:'检视',state:'completed',report:'# 报告',created_at:1}],has_more:false}))))
   vi.stubGlobal('fetch',fetcher)
   render(<GuestTasks projects={[{id:'p',name:'项目'}]} />)
   fireEvent.click(await screen.findByRole('button',{name:'查看运行过程'}))
   expect(await screen.findByText('第 2 次运行 · 开始分析')).toBeTruthy()
   expect(screen.getByText('第 2 次运行 · 分析完成')).toBeTruthy()
+  expect(screen.getByText('Token 用量：17（输入 10，输出 5，缓存读取 2，缓存写入 0）')).toBeTruthy()
   expect(fetcher.mock.calls.some(([url])=>url.startsWith('/api/guest/tasks/run/events?'))).toBe(true)
+})
+
+it('shows partial token usage for a failed task', async ()=>{
+  const usage = {input:10,output:5,cache_read:2,cache_write:0,total:17,partial:true}
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[{id:'run',project_id:'p',name:'检视',state:'failed',report:null,reason:'provider_unavailable',created_at:1,usage}],has_more:false}))))
+  render(<GuestTasks projects={[{id:'p',name:'项目'}]} />)
+  expect(await screen.findByText('Token 用量：至少 17（输入 10，输出 5，缓存读取 2，缓存写入 0）')).toBeTruthy()
 })
 
 it('submits a configured file input with the task', async ()=>{

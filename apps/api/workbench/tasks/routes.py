@@ -160,7 +160,8 @@ def install_task_routes(app, engine, require_guest, owner_id, object_root: Path)
     def task_view(job):
         result = job.result or {}
         return {'id':job.id, 'project_id':job.payload['project_id'], 'name':job.payload['definition']['name'],
-                'state':job.state, 'created_at':job.created_at, 'report':result.get('report'), 'reason':result.get('reason')}
+                'state':job.state, 'created_at':job.created_at, 'report':result.get('report'), 'reason':result.get('reason'),
+                'usage':result.get('usage')}
 
     @app.get('/api/guest/tasks')
     def list_tasks(request: Request, limit: int = 50, offset: int = 0):

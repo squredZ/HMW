@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
+import TokenUsage, { Usage } from './TokenUsage'
 
-type Event = {id:number; attempt?:number; type:string; created_at:number; details:{tool?:string; resource_type?:string; result?:string; duration_ms?:number}}
+type Event = {id:number; attempt?:number; type:string; created_at:number; details:{tool?:string; resource_type?:string; result?:string; duration_ms?:number; usage?:Usage}}
 type EventPage = {items:Event[]; has_more:boolean}
 const tools:Record<string,string> = {list_resources:'查看资源目录', read_resource:'阅读资源', run_command:'运行只读命令', list_knowledge:'查看知识目录', read_knowledge:'阅读知识'}
 const resources:Record<string,string> = {code:'代码', log:'日志', knowledge:'知识', skill:'Skill', input:'任务文件'}
@@ -54,6 +55,7 @@ export default function AnalysisReplay(props:ReplayProps) {
       {error && <p role="status">{error}</p>}
       {page && <>{page.items.length ? <ol>{page.items.map(event=><li key={event.id}>
         <span>{event.attempt ? `第 ${event.attempt} 次运行 · ` : ''}{describe(event)}</span>{typeof event.details.duration_ms === 'number' && <span> · {event.details.duration_ms} ms</span>}
+        {event.details.usage && <p><TokenUsage usage={event.details.usage} /></p>}
       </li>)}</ol> : <p>暂无运行事件。</p>}
       <div className="actions"><button type="button" className="secondary" disabled={cursors.length === 1} onClick={()=>setCursors(current=>current.slice(0,-1))}>过程上一页</button>
         <button type="button" className="secondary" disabled={!page.has_more} onClick={()=>setCursors(current=>[...current,page.items[page.items.length-1].id])}>过程下一页</button></div></>}
