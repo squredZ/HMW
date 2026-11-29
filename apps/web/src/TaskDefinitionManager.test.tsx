@@ -54,6 +54,25 @@ it('saves skill selections from the project list', async () => {
   expect(JSON.parse(fetcher.mock.calls[2][1].body).skill_ids).toEqual(['s1'])
 })
 
+it('selects known knowledge modules while retaining a manually entered module', async () => {
+  const fetcher=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify(['公共知识','订单结算'])))
+    .mockResolvedValueOnce(new Response(JSON.stringify({id:'task',version:1}),{status:201}))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
+  vi.stubGlobal('fetch',fetcher)
+  render(<TaskDefinitionManager csrf="csrf" projects={[{id:'p',name:'项目',role:'owner'}]} />)
+  fireEvent.change(screen.getByLabelText('编排项目'),{target:{value:'p'}})
+  fireEvent.click(screen.getByRole('button',{name:'新建任务类型'}))
+  fireEvent.change(screen.getByLabelText('任务名称'),{target:{value:'分析'}})
+  fireEvent.change(screen.getByLabelText('任务提示词'),{target:{value:'检查'}})
+  fireEvent.change(screen.getByLabelText('知识模块（每行一个）'),{target:{value:'手工模块'}})
+  fireEvent.click(screen.getByRole('button',{name:'加载知识模块'}))
+  fireEvent.click(await screen.findByLabelText('选择知识模块 订单结算'))
+  fireEvent.click(screen.getByRole('button',{name:'保存任务类型'}))
+  await waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(4))
+  expect(JSON.parse(fetcher.mock.calls[2][1].body).knowledge_modules).toEqual(['手工模块','订单结算'])
+})
+
 it('saves selected project repositories without manual identifiers', async () => {
   const fetcher=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
     .mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'r1',name:'工程',enabled:true}],has_more:false})))

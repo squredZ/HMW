@@ -2,6 +2,7 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import TaskSkillPicker from './TaskSkillPicker'
 import TaskRepositoryPicker from './TaskRepositoryPicker'
+import TaskKnowledgePicker from './TaskKnowledgePicker'
 
 type Project = {id:string; name:string; role:string}
 type Input = {key:string; label:string; kind:'text' | 'file'; required:boolean}
@@ -119,6 +120,7 @@ export default function TaskDefinitionManager({csrf, projects}:{csrf:string; pro
       </div>)}<button type="button" className="secondary" disabled={busy || draft.inputs.length >= 20} onClick={()=>setDraft({...draft,inputs:[...draft.inputs,{key:'',label:'',kind:'text',required:true}]})}>添加输入</button></fieldset>
       <fieldset><legend>可用工具</legend><p>实际可调用范围还受项目“工具管理”限制。</p>{tools.map(([key,label])=><label className="check" key={key}><input type="checkbox" checked={draft.tools.includes(key)} disabled={busy} onChange={event=>setDraft({...draft,tools:event.target.checked ? [...draft.tools,key] : draft.tools.filter(item=>item !== key)})} />{label}</label>)}</fieldset>
       <label>知识模块（每行一个）<textarea value={draft.knowledge_modules.join('\n')} disabled={busy} onChange={event=>setDraft({...draft,knowledge_modules:event.target.value.split('\n')})} onBlur={()=>setDraft({...draft,knowledge_modules:lines(draft.knowledge_modules.join('\n'))})} /></label><p>留空表示不加载知识模块；需要公共知识时请填写“公共知识”。</p>
+      <TaskKnowledgePicker project={project} selected={draft.knowledge_modules} disabled={busy} onChange={knowledge_modules=>setDraft({...draft,knowledge_modules})} />
       <TaskSkillPicker project={project} selected={draft.skill_ids} disabled={busy} onChange={skill_ids=>setDraft({...draft,skill_ids})} />
       <TaskRepositoryPicker project={project} selected={draft.code_repository_ids} disabled={busy} onChange={code_repository_ids=>setDraft({...draft,code_repository_ids})} />
       <div className="actions"><button disabled={busy}>保存任务类型</button><button type="button" className="secondary" disabled={busy} onClick={()=>{setDraft(null);setEditing(null)}}>取消</button></div>

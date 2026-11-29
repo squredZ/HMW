@@ -11,6 +11,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from workbench.audit import record_audit
 from workbench.db import Base
 from workbench.logging_utils import log_event
+from workbench.knowledge.modules import module_name
 from workbench.projects.models import ProjectMember
 
 logger = logging.getLogger('workbench.task_definitions')
@@ -60,8 +61,9 @@ class DefinitionInput(BaseModel):
             raise ValueError('Duplicate skill')
         if len(self.code_repository_ids) != len(set(self.code_repository_ids)):
             raise ValueError('Duplicate code repository')
-        if any(not module.strip() or len(module) > 200 for module in self.knowledge_modules):
-            raise ValueError('Invalid knowledge module')
+        self.knowledge_modules = [module_name(module) for module in self.knowledge_modules]
+        if len(self.knowledge_modules) != len(set(self.knowledge_modules)):
+            raise ValueError('Duplicate knowledge module')
         if any(not item.strip() or len(item) > 64 for item in self.skill_ids + self.code_repository_ids):
             raise ValueError('Invalid resource identifier')
         return self

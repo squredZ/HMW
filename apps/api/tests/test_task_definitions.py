@@ -53,6 +53,17 @@ def test_task_definition_rejects_unauthorized_and_invalid_configuration(tmp_path
         assert client.post(url, headers=headers(), json={**definition(), 'inputs': [{'key': '../bad', 'label': 'bad', 'kind': 'file', 'required': True}]}).status_code == 422
 
 
+def test_task_definition_normalizes_knowledge_modules_and_rejects_invalid_labels(tmp_path):
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True)
+    with TestClient(app) as client:
+        project = client.post('/api/projects',headers=headers(),json={'name':'项目'}).json()['id']
+        url = f'/api/projects/{project}/task-definitions'
+        response = client.post(url,headers=headers(),json={**definition(),'knowledge_modules':[' ＮＥＴ ', '公共知识']})
+        assert response.status_code == 201 and response.json()['knowledge_modules'] == ['NET','公共知识']
+        assert client.post(url,headers=headers(),json={**definition(),'knowledge_modules':['通信\u0000模块']}).status_code == 422
+        assert client.post(url,headers=headers(),json={**definition(),'knowledge_modules':['ＮＥＴ','NET']}).status_code == 422
+
+
 def test_concurrent_task_definition_updates_only_one_version_wins(tmp_path):
     app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True)
     with TestClient(app) as client:

@@ -46,6 +46,39 @@ def test_knowledge_modules_limit_catalog_direct_reads_and_revalidation(tmp_path)
             ProjectLibrary(app.state.engine, 'owner', project, root, 50 * 1024 * 1024, allowed_modules=[None])
 
 
+def test_normalized_task_module_limits_actual_task_knowledge(tmp_path, monkeypatch):
+    from workbench.tasks import worker
+
+    root = tmp_path / 'objects'
+    config = tmp_path / 'config.toml'; config.write_text('')
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', dev_users={'owner':'password'}, storage_root=root)
+    seen = []
+    class Agent:
+        def run_task(self, question, tools, *, prompt, tool_names):
+            documents = tools.library.list_documents()['documents']
+            seen.extend(item['id'] for item in documents)
+            assert tools.library.read_document(documents[0]['id'])['text'] == '网络知识'
+            with pytest.raises(ValueError):
+                tools.library.read_document(hidden)
+            return {'answer':'报告','citations':[]}
+    monkeypatch.setattr(worker, 'load_agent', lambda _:Agent())
+    with TestClient(app) as owner, TestClient(app) as guest:
+        csrf = {'X-CSRF-Token':owner.post('/api/dev/session',json={'username':'owner','password':'password'}).json()['csrf_token']}
+        project = owner.post('/api/projects',headers=csrf,json={'name':'项目'}).json()['id']
+        selected = submit(owner,app,root,project,csrf,'网络知识',share=False)
+        hidden = submit(owner,app,root,project,csrf,'公共知识',share=False)
+        with Session(app.state.engine) as db, db.begin():
+            db.get(SourceModule, db.get(KnowledgeVersion, selected).source_id).module = 'NET'
+        definition = {'name':'任务','prompt':'分析','enabled':True,'inputs':[], 'tools':['list_knowledge','read_knowledge'],
+                      'knowledge_modules':['ＮＥＴ'], 'skill_ids':[], 'code_repository_ids':[]}
+        task_type = owner.post(f'/api/projects/{project}/task-definitions',headers=csrf,json=definition).json()['id']
+        guest.post('/api/guest/session')
+        task = guest.post('/api/guest/tasks',json={'project_id':project,'task_type_id':task_type,'inputs':{}}).json()['id']
+        assert worker.process_task_one(app.state.engine,root,config,'worker')
+        assert guest.get('/api/guest/tasks/' + task).json()['state'] == 'completed'
+        assert seen == [selected]
+
+
 def test_host_rejects_tools_outside_the_configured_allowlist():
     class Library:
         evidence = []
