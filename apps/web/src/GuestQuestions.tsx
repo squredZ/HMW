@@ -5,12 +5,12 @@ type Locator = {kind?:string; start_line?:number; end_line?:number; index?:numbe
 type Evidence = {knowledge_id:string; source_id:string; filename:string; locator:Locator; excerpt:string; guest_visible?:boolean}
 type Answer = {kind:'extractive' | 'insufficient_evidence' | 'generated'; message:string; search_limited:boolean; unavailable_sources?:number; agent_unavailable?:boolean; agent_error?:'timeout' | 'busy' | 'context_limit' | 'unavailable'; agent_invoked?:boolean; ungrounded?:boolean; retrieval_mode?:'keyword' | 'context' | 'agent'; citations?:number[]; evidence:Evidence[]}
 type Stage = 'thinking' | 'reading' | 'answering'
-type Step = {stage:Stage; count:number}
+type Step = {stage:Stage; count:number} | {operation:'list_knowledge' | 'read_knowledge'; result:'completed' | 'failed'}
 type Turn = {question:string; answer:Answer; steps:Step[]}
 
 function ProgressSteps({steps}:{steps:Step[]}) {
   const labels:Record<Stage,string> = {thinking:'思考问题', reading:'阅读资料', answering:'整理回答'}
-  return <ol>{steps.map((step,index)=><li key={index}>{labels[step.stage]}{step.count > 1 && `（${step.count} 次）`}</li>)}</ol>
+  return <ol>{steps.map((step,index)=><li key={index}>{'stage' in step ? <>{labels[step.stage]}{step.count > 1 && `（${step.count} 次）`}</> : <>{step.operation === 'list_knowledge' ? '查看知识目录' : '阅读知识'} · {step.result === 'completed' ? '完成' : '失败'}</>}</li>)}</ol>
 }
 
 function conversationId(): string {
@@ -84,10 +84,14 @@ export default function GuestQuestions({projects}:{projects:Project[]}) {
             if (message.type === 'progress' && (message.stage === 'thinking' || message.stage === 'reading' || message.stage === 'answering')) {
               const nextStage:Stage = message.stage
               const last = progress[progress.length - 1]
-              progress = last?.stage === nextStage
+              progress = last && 'stage' in last && last.stage === nextStage
                 ? [...progress.slice(0, -1), {stage:nextStage, count:last.count + 1}]
                 : [...progress, {stage:nextStage, count:1}].slice(-30)
               setStage(nextStage); setSteps(progress)
+            }
+            else if (message.type === 'tool' && (message.operation === 'list_knowledge' || message.operation === 'read_knowledge') && (message.result === 'completed' || message.result === 'failed')) {
+              progress = [...progress, {operation:message.operation, result:message.result}].slice(-30)
+              setSteps(progress)
             }
             else if (message.type === 'result') answer = message.data as Answer
             else if (message.type === 'error') throw new Error('问答处理失败，请稍后重试。')

@@ -330,11 +330,19 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
                 library.cancelled = cancelled
                 if progress:
                     # Report only the operation, never the knowledge contents or tool arguments.
-                    for name in ('list_documents', 'read_document'):
+                    for name, operation in (('list_documents', 'list_knowledge'), ('read_document', 'read_knowledge')):
                         original = getattr(library, name)
-                        def report_read(*args, _original=original, **kwargs):
+                        def report_read(*args, _original=original, _operation=operation, **kwargs):
                             progress('reading')
-                            return _original(*args, **kwargs)
+                            started = time.monotonic()
+                            result = 'failed'
+                            try:
+                                value = _original(*args, **kwargs)
+                                result = 'completed'
+                                return value
+                            finally:
+                                progress('reading', operation=_operation, result=result,
+                                         duration_ms=round((time.monotonic() - started) * 1000, 2))
                         setattr(library, name, report_read)
                 try:
                     started = time.monotonic()
@@ -460,9 +468,11 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
         events = queue.Queue(maxsize=64)
         cancelled = threading.Event()
 
-        def progress(stage):
+        def progress(stage, *, operation=None, result=None, duration_ms=None):
             try:
-                events.put_nowait({'type':'progress', 'stage':stage})
+                event = ({'type':'tool', 'operation':operation, 'result':result, 'duration_ms':duration_ms}
+                         if operation is not None else {'type':'progress', 'stage':stage})
+                events.put_nowait(event)
             except queue.Full:
                 pass  # Progress is advisory; never block the agent or drop its final result.
 

@@ -30,6 +30,10 @@ def test_question_stream_reports_reads_and_preserves_answer_permissions(tmp_path
         assert response.headers['content-type'].startswith('text/event-stream')
         events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
         assert [event['stage'] for event in events if event['type'] == 'progress'] == ['thinking', 'reading', 'reading', 'answering']
+        tools = [event for event in events if event['type'] == 'tool']
+        assert [(event['operation'], event['result']) for event in tools] == [
+            ('list_knowledge', 'completed'), ('read_knowledge', 'completed')]
+        assert all(isinstance(event['duration_ms'], (int, float)) and event['duration_ms'] >= 0 for event in tools)
         assert events[-1]['data']['citations'] == [1]
         assert events[-1]['data']['evidence'][0]['guest_visible'] is False
         assert '私有项目资料' not in str(events[:-1])
@@ -54,6 +58,27 @@ def test_disconnected_question_cancels_agent_process():
     worker.join(timeout=3)
     assert not worker.is_alive()
     assert errors == ['cancelled']
+
+
+def test_question_stream_reports_failed_tool_without_exception_details(tmp_path):
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', dev_users={'owner':'password'}, storage_root=tmp_path / 'objects')
+    class Explorer:
+        def explore(self, question, history, library):
+            try:
+                library.read_document('missing')
+            except ValueError:
+                pass
+            return {'answer':'无法读取资料', 'citations':[]}
+    app.state.answer_agent = Explorer()
+    with TestClient(app) as owner, TestClient(app) as guest:
+        csrf = {'X-CSRF-Token':owner.post('/api/dev/session', json={'username':'owner','password':'password'}).json()['csrf_token']}
+        project = owner.post('/api/projects', headers=csrf, json={'name':'项目'}).json()['id']
+        guest.post('/api/guest/session')
+        response = guest.post('/api/guest/questions/stream', json={'project_id':project,'question':'介绍项目'})
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+        tools = [event for event in events if event['type'] == 'tool']
+        assert len(tools) == 1 and tools[0]['operation'] == 'read_knowledge' and tools[0]['result'] == 'failed'
+        assert 'missing' not in str(tools) and 'document unavailable' not in str(tools)
 
 
 def test_stream_delivers_progress_before_agent_finishes(tmp_path):

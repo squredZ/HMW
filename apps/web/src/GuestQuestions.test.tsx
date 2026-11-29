@@ -199,6 +199,26 @@ it('keeps a bounded, sanitized history of progress after the answer', async () =
   expect(screen.getByText('整理回答')).toBeTruthy()
 })
 
+it('shows the completed knowledge tool operation without exposing extra fields', async () => {
+  const encoder = new TextEncoder()
+  const payload = [
+    {type:'progress',stage:'thinking'},
+    {type:'tool',operation:'list_knowledge',result:'completed',duration_ms:12,content:'不应展示'},
+    {type:'tool',operation:'read_knowledge',result:'failed',duration_ms:5},
+    {type:'result',data:{kind:'generated',message:'回答',citations:[],evidence:[],search_limited:false}},
+  ].map(event=>`data: ${JSON.stringify(event)}\n\n`).join('')
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(new Response(encoder.encode(payload))))
+  render(<GuestQuestions projects={[{id:'p1',name:'项目一'}]} />)
+  fireEvent.change(screen.getByLabelText('问答项目'),{target:{value:'p1'}})
+  fireEvent.change(screen.getByLabelText('问题'),{target:{value:'介绍项目'}})
+  fireEvent.click(screen.getByRole('button',{name:'发送'}))
+  await screen.findByText('回答')
+  fireEvent.click(screen.getByText('查看处理过程'))
+  expect(screen.getByText('查看知识目录 · 完成')).toBeTruthy()
+  expect(screen.getByText('阅读知识 · 失败')).toBeTruthy()
+  expect(screen.queryByText('不应展示')).toBeNull()
+})
+
 it('limits the retained progress list to the most recent 30 steps', async () => {
   let controller!: ReadableStreamDefaultController<Uint8Array>
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream<Uint8Array>({start(value) { controller = value }}))))
