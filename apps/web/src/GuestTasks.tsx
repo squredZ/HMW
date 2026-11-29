@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import AnalysisReplay from './AnalysisReplay'
 import TokenUsage, { Usage } from './TokenUsage'
 import ReportView from './ReportView'
+import { submissionKey } from './submissionKey'
 
 type Project = {id:string; name:string}
 type Input = {key:string; label:string; kind:'text' | 'file'; required:boolean}
@@ -28,6 +29,7 @@ export default function GuestTasks({projects}:{projects:Project[]}) {
   const opener = useRef<HTMLButtonElement | null>(null)
   const submitting = useRef(false)
   const submitController = useRef<AbortController | null>(null)
+  const submission = useRef<{key:string; project:string; type:string; inputs:string; files:[string,File][]} | null>(null)
   const selected = types.find(item=>item.id === type)
 
   useEffect(()=>{
@@ -69,6 +71,13 @@ export default function GuestTasks({projects}:{projects:Project[]}) {
   async function submit(event:FormEvent) {
     event.preventDefault()
     if (!selected || submitting.current) return
+    const inputSnapshot = JSON.stringify(Object.entries(inputs).sort(([a],[b])=>a.localeCompare(b)))
+    const fileSnapshot = Object.entries(files).sort(([a],[b])=>a.localeCompare(b))
+    const previous = submission.current
+    if (!previous || previous.project !== project || previous.type !== type || previous.inputs !== inputSnapshot ||
+        previous.files.length !== fileSnapshot.length || previous.files.some(([key,file],index)=>key !== fileSnapshot[index][0] || file !== fileSnapshot[index][1])) {
+      submission.current = {key:submissionKey(), project, type, inputs:inputSnapshot, files:fileSnapshot}
+    }
     submitting.current=true; setBusy(true); setMessage('')
     const controller=new AbortController();submitController.current=controller
     try {
@@ -82,10 +91,10 @@ export default function GuestTasks({projects}:{projects:Project[]}) {
       }
       const response=await fetch(hasFileFields ? '/api/guest/tasks/with-files' : '/api/guest/tasks',
         {method:'POST',credentials:'same-origin',signal:controller.signal,
-         ...(hasFileFields ? {} : {headers:{'Content-Type':'application/json'}}),body})
+         headers:hasFileFields ? {'Idempotency-Key':submission.current!.key} : {'Content-Type':'application/json','Idempotency-Key':submission.current!.key},body})
       if (!response.ok) throw new Error(response.status === 409 || response.status === 404 ? '任务类型已发生变化，请重新选择。' : '提交失败，请检查输入后重试。')
-      if (!controller.signal.aborted) {setOpen(false);setInputs({});setFiles({});setOffset(0);setRevision(value=>value+1);setMessage('任务已提交。')}
-    } catch(error) {if (!controller.signal.aborted) setMessage(error instanceof TypeError ? '网络异常，提交结果未知，请先刷新任务列表。' : (error as Error).message)}
+      if (!controller.signal.aborted) {submission.current=null;setOpen(false);setInputs({});setFiles({});setOffset(0);setRevision(value=>value+1);setMessage('任务已提交。')}
+    } catch(error) {if (!controller.signal.aborted) setMessage(error instanceof TypeError ? '网络异常，提交结果未知，请直接重试。' : (error as Error).message)}
     finally {if (!controller.signal.aborted) {submitting.current=false;setBusy(false)}}
   }
   return <section className="card issue-board"><div className="issue-board-header"><div><h2>DIY 任务</h2><p>选择项目和任务类型，提交输入并查看共享报告。</p></div><div className="actions"><button type="button" className="secondary" onClick={()=>setRevision(value=>value+1)}>刷新任务</button><button type="button" ref={opener} onClick={()=>{setMessage('');setOpen(true)}}>登记任务</button></div></div>

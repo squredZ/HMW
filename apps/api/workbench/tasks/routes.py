@@ -5,11 +5,12 @@ import json
 import logging
 import os
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
@@ -22,7 +23,7 @@ from workbench.projects.models import Project
 from workbench.task_definitions import TaskDefinition, serialize
 from workbench.tool_catalog import effective_tools
 from workbench.tasks.skills import selected_skills
-from workbench.tasks.models import TaskEvent
+from workbench.tasks.models import TaskEvent, TaskSubmissionKey
 from workbench.questions.agent import AgentError
 
 logger = logging.getLogger('workbench.tasks')
@@ -50,6 +51,27 @@ def supported(db, row):
 
 
 def install_task_routes(app, engine, require_guest, owner_id, object_root: Path):
+    def retry_digest(request):
+        value = request.headers.get('idempotency-key')
+        if value is None:
+            return None
+        try:
+            if len(value) > 36:
+                raise ValueError('key too long')
+            return hashlib.sha256(str(UUID(value)).encode('ascii')).hexdigest()
+        except (ValueError, AttributeError) as exc:
+            raise HTTPException(422, 'Invalid idempotency key') from exc
+
+    def replay(db, visitor, key, digest):
+        if key is None:
+            return None
+        previous = db.get(TaskSubmissionKey, (visitor, key))
+        if previous is None:
+            return None
+        if previous.payload_digest != digest:
+            raise HTTPException(409, 'Idempotency key already used for a different task')
+        return {'id':previous.task_id, 'state':'queued'}
+
     @app.get('/api/guest/projects/{project_id}/task-types')
     def list_types(project_id: str, request: Request):
         require_guest(request)
@@ -62,8 +84,45 @@ def install_task_routes(app, engine, require_guest, owner_id, object_root: Path)
             return {'items':[{'id':row.id, 'name':row.name, 'inputs':row.inputs} for row in rows
                              if supported(db, row) and set(row.tools).issubset(allowed_tools)]}
 
-    def enqueue(payload: TaskSubmission, request: Request, visitor: str, files: dict):
+    def enqueue(payload: TaskSubmission, request: Request, visitor: str, files: dict, key: str | None, file_identity: dict):
+        fingerprint = {'project_id':payload.project_id, 'task_type_id':payload.task_type_id,
+                       'inputs':payload.inputs, 'files':file_identity}
+        digest = hashlib.sha256(json.dumps(fingerprint, ensure_ascii=False, sort_keys=True,
+                                           separators=(',', ':')).encode('utf-8')).hexdigest()
+        with Session(engine) as db:
+            previous = replay(db, visitor, key, digest)
+        if previous:
+            log_event(logger, logging.INFO, 'tasks', 'task_submission_replayed', task_id=previous['id'],
+                      project_id=payload.project_id, request_id=request.state.request_id)
+            return previous, False
+        try:
+            return create_task(payload, request, visitor, files, key, digest)
+        except IntegrityError:
+            if key is None:
+                raise
+            with Session(engine) as db:
+                previous = replay(db, visitor, key, digest)
+            if previous is None:
+                raise
+            log_event(logger, logging.INFO, 'tasks', 'task_submission_replayed', task_id=previous['id'],
+                      project_id=payload.project_id, request_id=request.state.request_id)
+            return previous, False
+
+    def create_task(payload, request, visitor, files, key, digest):
         with Session(engine) as db, db.begin():
+            # Serialize with another submission and with edits to this definition.
+            locked = db.execute(update(TaskDefinition).where(TaskDefinition.id == payload.task_type_id,
+                                TaskDefinition.project_id == payload.project_id,
+                                TaskDefinition.project_id.in_(select(Project.id).where(Project.owner == owner_id)),
+                                TaskDefinition.enabled.is_(True)).values(version=TaskDefinition.version)).rowcount
+            if key is not None:
+                previous = replay(db, visitor, key, digest)
+                if previous:
+                    log_event(logger, logging.INFO, 'tasks', 'task_submission_replayed', task_id=previous['id'],
+                              project_id=payload.project_id, request_id=request.state.request_id)
+                    return previous, False
+            if not locked:
+                raise HTTPException(404, 'Not found')
             row = db.scalar(select(TaskDefinition).join(Project, Project.id == TaskDefinition.project_id)
                             .where(TaskDefinition.id == payload.task_type_id, Project.id == payload.project_id,
                                    Project.owner == owner_id, TaskDefinition.enabled.is_(True)).with_for_update())
@@ -87,19 +146,24 @@ def install_task_routes(app, engine, require_guest, owner_id, object_root: Path)
                        token=0, payload={'project_id':payload.project_id, 'owner_id':owner_id,
                                          'definition':snapshot, 'inputs':payload.inputs, 'files':files,
                                          'request_id':request.state.request_id}))
+            if key is not None:
+                db.add(TaskSubmissionKey(visitor_id=visitor, key_digest=key, payload_digest=digest, task_id=task_id))
             record_audit(db, actor_id=visitor, action='task.requested', resource_id=task_id,
                          request_id=request.state.request_id, details={'project_id':payload.project_id, 'task_type_id':row.id})
         log_event(logger, logging.INFO, 'tasks', 'task_queued', task_id=task_id, project_id=payload.project_id,
                   request_id=request.state.request_id, task_type_id=payload.task_type_id)
-        return {'id':task_id, 'state':'queued'}
+        return {'id':task_id, 'state':'queued'}, True
 
     @app.post('/api/guest/tasks', status_code=202)
     def submit_task(payload: TaskSubmission, request: Request):
-        return enqueue(payload, request, require_guest(request), {})
+        visitor = require_guest(request)
+        result, _ = enqueue(payload, request, visitor, {}, retry_digest(request), {})
+        return result
 
     @app.post('/api/guest/tasks/with-files', status_code=202)
     async def submit_task_files(request: Request):
         visitor = require_guest(request)
+        key_digest = retry_digest(request)
         paths = []
         committed = False
         try:
@@ -113,6 +177,7 @@ def install_task_routes(app, engine, require_guest, owner_id, object_root: Path)
                 except (ValueError, TypeError) as exc:
                     raise HTTPException(422, 'Invalid task metadata') from exc
                 files = {}
+                file_identity = {}
                 total_size = 0
                 for key, upload in items:
                     if key in metadata:
@@ -149,8 +214,8 @@ def install_task_routes(app, engine, require_guest, owner_id, object_root: Path)
                     if AnalysisReadTools._sensitive(virtual_name) or virtual_name in {item['name'] for item in files.values()}:
                         virtual_name = 'file_' + uuid4().hex + suffix
                     files[key] = {'object_key':object_key, 'sha256':digest.hexdigest(), 'name':virtual_name}
-                result = enqueue(payload, request, visitor, files)
-                committed = True
+                    file_identity[key] = {'filename':name, 'sha256':digest.hexdigest()}
+                result, committed = enqueue(payload, request, visitor, files, key_digest, file_identity)
                 return result
         finally:
             if not committed:

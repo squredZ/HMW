@@ -15,3 +15,13 @@ class TaskEvent(Base):
     type: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
     details: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class TaskSubmissionKey(Base):
+    """Bind a visitor's retry key to one immutable task submission."""
+    __tablename__ = 'task_submission_keys'
+
+    visitor_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    key_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey('jobs.id'), nullable=False)

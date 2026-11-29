@@ -4,6 +4,7 @@ import IssueListTable, { analysisLabel } from './IssueListTable'
 import { analysisFailureMessage } from './issueStates'
 import AnalysisReplay from './AnalysisReplay'
 import ReportView from './ReportView'
+import { submissionKey } from './submissionKey'
 
 type Project = { id: string; name: string }
 type Usage = { input: number; output: number; cache_read: number; cache_write: number; total: number; partial?: boolean }
@@ -12,14 +13,6 @@ type Issue = { id: string; project_id?: string; project_name?: string; module?: 
 type IssueList = { items: Issue[]; has_more: boolean }
 
 const isActive = (analysis?: Analysis | null) => analysis?.state === 'queued' || analysis?.state === 'running'
-
-function submissionKey(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 15) | 64
-  bytes[8] = (bytes[8] & 63) | 128
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`
-}
 
 function AnalysisHistory({ issueId }: { issueId: string }) {
   const [open, setOpen] = useState(false)
