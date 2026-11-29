@@ -22,6 +22,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from workbench.audit import record_audit
 from workbench.logging_utils import log_event
 from workbench.issues.models import Issue, IssueDetail
+from workbench.issues.owner_intake import OwnerIssueInput, create_with_log
 from workbench.issues.history import analysis_events, analysis_history
 from workbench.issues.submission import queue_analysis
 from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis, IssueContentRevision, IssueAnalysisContent
@@ -115,13 +116,6 @@ class IssueTransitionInput(BaseModel):
     expected_version: int = Field(ge=1)
 
 
-class OwnerIssueInput(BaseModel):
-    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
-    project_id: str = Field(min_length=1, max_length=64)
-    module: str = Field(min_length=1, max_length=200)
-    description: str = Field(min_length=1, max_length=10000)
-
-
 class OwnerIssueUpdate(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     module: str = Field(min_length=1, max_length=200)
@@ -156,6 +150,7 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/guest/tasks')
     app.add_middleware(IssueBodyLimit, max_bytes=10 * 1024 * 1024 + 128 * 1024, path='/api/guest/tasks/with-files')
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues')
+    app.add_middleware(IssueBodyLimit, max_bytes=10 * 1024 * 1024 + 128 * 1024, path='/api/issues/with-log')
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/issues/', method='PUT', prefix=True)
     app.add_middleware(IssueBodyLimit, max_bytes=512 * 1024, path='/api/knowledge/', prefix=True)
     app.add_middleware(IssueBodyLimit, max_bytes=128 * 1024, path='/api/projects/', prefix=True, suffix='/tools')
@@ -388,6 +383,12 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
         log_event(issue_logger, logging.INFO, 'issues', 'owner_issue_created', request_id=request.state.request_id,
                   project_id=payload.project_id, issue_id=issue_id, version=1)
         return {'id':issue_id, 'state':'new', 'version':1}
+
+    @app.post('/api/issues/with-log', status_code=201)
+    async def create_owner_issue_with_log(request: Request, x_user_id: str | None = Header(default=None),
+                                          x_principal_type: str | None = Header(default=None), x_csrf_token: str | None = Header(default=None)):
+        user = actor(request, x_user_id, x_principal_type, x_csrf_token, True)
+        return await create_with_log(engine, object_root, user, request)
 
     @app.get('/api/issues')
     def list_issues(request: Request, response: Response, limit: int = Query(default=50, ge=1, le=100),

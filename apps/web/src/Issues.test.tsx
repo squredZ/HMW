@@ -24,6 +24,27 @@ it('allows the owner to register a shared issue', async () => {
   expect(screen.getByRole('button',{name:'查看问题：连接失败'})).toBeTruthy()
 })
 
+it('allows the owner to include an optional log when registering an issue', async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({id:'i1'}),{status:201}))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[],has_more:false})))
+  vi.stubGlobal('fetch',fetcher)
+  render(<OwnerIssues csrf="token" projects={[{id:'p1',name:'项目一',role:'owner'}]} />)
+  await screen.findByText('暂无问题。')
+  fireEvent.click(screen.getByRole('button',{name:'登记问题'}))
+  fireEvent.click(screen.getByRole('button',{name:'项目一'}))
+  fireEvent.change(screen.getByLabelText('功能模块'),{target:{value:'通信'}})
+  fireEvent.change(screen.getByLabelText('问题现象'),{target:{value:'连接失败'}})
+  fireEvent.change(screen.getByLabelText('问题日志（可选）'),{target:{files:[new File(['错误'],'failure.txt',{type:'text/plain'})]}})
+  fireEvent.click(screen.getByRole('button',{name:'提交问题'}))
+  await screen.findByText('问题已登记。')
+  expect(fetcher.mock.calls[1][0]).toBe('/api/issues/with-log')
+  const body = fetcher.mock.calls[1][1].body as FormData
+  expect((body.get('log') as File).name).toBe('failure.txt')
+  expect(body.get('project_id')).toBe('p1')
+  expect(fetcher.mock.calls[1][1].headers['X-CSRF-Token']).toBe('token')
+})
+
 it('asks for confirmation before deleting an issue', async () => {
   const issue = {id:'i1',project_name:'项目一',module:'通信',title:'连接失败',description:'故障',state:'new',version:2}
   const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[issue],has_more:false})))
