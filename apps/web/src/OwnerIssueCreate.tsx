@@ -1,5 +1,6 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { submissionKey } from './submissionKey'
 
 type Project = {id:string; name:string; role:string}
 
@@ -13,6 +14,7 @@ export default function OwnerIssueCreate({csrf, projects, onCreated}:{csrf:strin
   const [message,setMessage] = useState('')
   const request = useRef<AbortController | null>(null)
   const submitting = useRef(false)
+  const submission = useRef<{key:string; project:string; module:string; description:string; log:File | null} | null>(null)
   const opener = useRef<HTMLButtonElement | null>(null)
   const dialog = useRef<HTMLDivElement | null>(null)
   const available = projects.filter(item=>item.role === 'owner')
@@ -31,6 +33,11 @@ export default function OwnerIssueCreate({csrf, projects, onCreated}:{csrf:strin
   async function submit(event:FormEvent) {
     event.preventDefault()
     if (submitting.current || !available.some(item=>item.id === project) || !module.trim() || !description.trim()) return
+    const previous = submission.current
+    if (!previous || previous.project !== project || previous.module !== module.trim() ||
+        previous.description !== description.trim() || previous.log !== log) {
+      submission.current = {key:submissionKey(), project, module:module.trim(), description:description.trim(), log}
+    }
     submitting.current=true;setBusy(true);setMessage('')
     const controller=new AbortController();request.current=controller
     try {
@@ -41,10 +48,11 @@ export default function OwnerIssueCreate({csrf, projects, onCreated}:{csrf:strin
         body = form
       }
       const response=await fetch(log ? '/api/issues/with-log' : '/api/issues',{method:'POST',credentials:'same-origin',signal:controller.signal,
-        headers:log ? {'X-CSRF-Token':csrf} : {'Content-Type':'application/json','X-CSRF-Token':csrf},body})
+        headers:log ? {'X-CSRF-Token':csrf, 'Idempotency-Key':submission.current!.key} :
+          {'Content-Type':'application/json','X-CSRF-Token':csrf, 'Idempotency-Key':submission.current!.key},body})
       if (!response.ok) throw new Error(response.status === 413 ? '日志文件不能超过 10 MiB。' : '登记失败，请检查项目和内容后重试。')
-      if (!controller.signal.aborted) {close();setModule('');setDescription('');onCreated()}
-    } catch(error) {if (!controller.signal.aborted) setMessage(error instanceof TypeError ? '网络异常，提交结果未知，请先刷新问题列表。' : (error as Error).message)}
+      if (!controller.signal.aborted) {submission.current=null;close();setModule('');setDescription('');onCreated()}
+    } catch(error) {if (!controller.signal.aborted) setMessage(error instanceof TypeError ? '网络异常，提交结果未知，请直接重试。' : (error as Error).message)}
     finally {if (!controller.signal.aborted) {setBusy(false);submitting.current=false}}
   }
   return <><button type="button" ref={opener} onClick={()=>{setMessage('');setOpen(true)}}>登记问题</button>

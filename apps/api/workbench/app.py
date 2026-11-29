@@ -22,7 +22,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from workbench.audit import record_audit
 from workbench.logging_utils import log_event
 from workbench.issues.models import Issue, IssueDetail
-from workbench.issues.owner_intake import OwnerIssueInput, create_with_log
+from workbench.issues.owner_intake import OwnerIssueInput, create_issue, create_with_log
 from workbench.issues.history import analysis_events, analysis_history
 from workbench.issues.submission import queue_analysis
 from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis, IssueContentRevision, IssueAnalysisContent
@@ -366,23 +366,8 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
     def create_owner_issue(payload: OwnerIssueInput, request: Request, x_user_id: str | None = Header(default=None),
                            x_principal_type: str | None = Header(default=None), x_csrf_token: str | None = Header(default=None)):
         user = actor(request, x_user_id, x_principal_type, x_csrf_token, True)
-        try:
-            module = module_name(payload.module)
-        except ValueError as exc:
-            raise HTTPException(422, 'Invalid module') from exc
-        issue_id = str(uuid4())
-        with Session(engine) as db, db.begin():
-            if not db.scalar(select(Project.id).where(Project.id == payload.project_id, Project.owner == user)):
-                raise HTTPException(404, 'Not found')
-            db.add(Issue(id=issue_id, project_id=payload.project_id, visitor_id=user,
-                         title=payload.description.splitlines()[0][:200], description=payload.description,
-                         state='new', version=1, created_at=datetime.now(timezone.utc)))
-            db.add(IssueDetail(issue_id=issue_id, module=module))
-            record_audit(db, actor_id=user, action='issue.created_by_owner', resource_id=issue_id,
-                         resource_version=1, request_id=request.state.request_id, details={'project_id':payload.project_id})
-        log_event(issue_logger, logging.INFO, 'issues', 'owner_issue_created', request_id=request.state.request_id,
-                  project_id=payload.project_id, issue_id=issue_id, version=1)
-        return {'id':issue_id, 'state':'new', 'version':1}
+        result, _ = create_issue(engine, user, request, payload)
+        return result
 
     @app.post('/api/issues/with-log', status_code=201)
     async def create_owner_issue_with_log(request: Request, x_user_id: str | None = Header(default=None),

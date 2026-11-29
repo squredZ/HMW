@@ -1,20 +1,22 @@
 """Create owner-submitted issues with bounded, privately staged log files."""
 import hashlib
+import json
 import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
 from workbench.audit import record_audit
 from workbench.issues.analysis_models import IssueAttachment
-from workbench.issues.models import Issue, IssueDetail
+from workbench.issues.models import Issue, IssueDetail, OwnerIssueSubmission
 from workbench.knowledge.modules import module_name
 from workbench.logging_utils import log_event
 from workbench.projects.models import Project
@@ -28,6 +30,76 @@ class OwnerIssueInput(BaseModel):
     project_id: str = Field(min_length=1, max_length=64)
     module: str = Field(min_length=1, max_length=200)
     description: str = Field(min_length=1, max_length=10000)
+
+
+def retry_digest(request):
+    value = request.headers.get('idempotency-key')
+    if value is None:
+        return None
+    try:
+        if len(value) > 36:
+            raise ValueError('key too long')
+        return hashlib.sha256(str(UUID(value)).encode('ascii')).hexdigest()
+    except (ValueError, AttributeError) as exc:
+        raise HTTPException(422, 'Invalid idempotency key') from exc
+
+
+def previous_submission(db, user, key, digest):
+    if key is None:
+        return None
+    previous = db.get(OwnerIssueSubmission, (user, key))
+    if previous is None:
+        return None
+    if previous.payload_digest != digest:
+        raise HTTPException(409, 'Idempotency key already used for a different issue')
+    return {'id':previous.issue_id, 'state':'new', 'version':1}
+
+
+def create_issue(engine, user, request, payload, attachment=None):
+    try:
+        module = module_name(payload.module)
+    except ValueError as exc:
+        raise HTTPException(422, 'Invalid module') from exc
+    key = retry_digest(request)
+    fingerprint = {'project_id':payload.project_id, 'module':module, 'description':payload.description,
+                   'filename':attachment[1] if attachment else None, 'sha256':attachment[2] if attachment else None}
+    digest = hashlib.sha256(json.dumps(fingerprint, ensure_ascii=False, sort_keys=True,
+                                       separators=(',', ':')).encode('utf-8')).hexdigest()
+    issue_id = str(uuid4())
+    try:
+        with Session(engine) as db, db.begin():
+            # The project write serializes same-project submissions on SQLite and PostgreSQL.
+            locked = db.execute(update(Project).where(Project.id == payload.project_id, Project.owner == user)
+                                .values(name=Project.name)).rowcount
+            if not locked:
+                raise HTTPException(404, 'Not found')
+            previous = previous_submission(db, user, key, digest)
+            if previous is not None:
+                result, created = previous, False
+            else:
+                db.add(Issue(id=issue_id, project_id=payload.project_id, visitor_id=user,
+                             title=payload.description.splitlines()[0][:200], description=payload.description,
+                             state='new', version=1, created_at=datetime.now(timezone.utc)))
+                db.add(IssueDetail(issue_id=issue_id, module=module))
+                if attachment:
+                    object_key, filename, sha256 = attachment
+                    db.add(IssueAttachment(issue_id=issue_id, module=module, filename=filename, object_key=object_key, sha256=sha256))
+                if key:
+                    db.add(OwnerIssueSubmission(owner_id=user, key_digest=key, payload_digest=digest, issue_id=issue_id))
+                record_audit(db, actor_id=user, action='issue.created_by_owner', resource_id=issue_id,
+                             resource_version=1, request_id=request.state.request_id, details={'project_id':payload.project_id})
+                result, created = {'id':issue_id, 'state':'new', 'version':1}, True
+    except IntegrityError:
+        if key is None:
+            raise
+        with Session(engine) as db:
+            result = previous_submission(db, user, key, digest)
+        if result is None:
+            raise
+        created = False
+    log_event(logger, logging.INFO, 'issues', 'owner_issue_created' if created else 'owner_issue_submission_replayed',
+              request_id=request.state.request_id, project_id=payload.project_id, issue_id=result['id'], has_log=attachment is not None)
+    return result, created
 
 
 async def stage_log(upload: UploadFile, root: Path):
@@ -61,6 +133,7 @@ async def stage_log(upload: UploadFile, root: Path):
 
 
 async def create_with_log(engine, root: Path, user: str, request):
+    retry_digest(request)
     key = None
     committed = False
     try:
@@ -73,28 +146,15 @@ async def create_with_log(engine, root: Path, user: str, request):
                 raise HTTPException(422, 'Invalid log')
             try:
                 payload = OwnerIssueInput.model_validate({name:form.get(name) for name in ('project_id','module','description')})
-                module = module_name(payload.module)
+                module_name(payload.module)
             except (ValidationError, ValueError) as exc:
                 raise HTTPException(422, 'Invalid issue') from exc
             with Session(engine) as db:
                 if not db.scalar(select(Project.id).where(Project.id == payload.project_id, Project.owner == user)):
                     raise HTTPException(404, 'Not found')
             key, filename, digest = await stage_log(upload, root)
-            issue_id = str(uuid4())
-            with Session(engine) as db, db.begin():
-                if not db.scalar(select(Project.id).where(Project.id == payload.project_id, Project.owner == user).with_for_update()):
-                    raise HTTPException(404, 'Not found')
-                db.add(Issue(id=issue_id, project_id=payload.project_id, visitor_id=user,
-                             title=payload.description.splitlines()[0][:200], description=payload.description,
-                             state='new', version=1, created_at=datetime.now(timezone.utc)))
-                db.add(IssueDetail(issue_id=issue_id, module=module))
-                db.add(IssueAttachment(issue_id=issue_id, module=module, filename=filename, object_key=key, sha256=digest))
-                record_audit(db, actor_id=user, action='issue.created_by_owner', resource_id=issue_id,
-                             resource_version=1, request_id=request.state.request_id, details={'project_id':payload.project_id})
-            committed = True
-        log_event(logger, logging.INFO, 'issues', 'owner_issue_created', request_id=request.state.request_id,
-                  project_id=payload.project_id, issue_id=issue_id, version=1, has_log=True)
-        return {'id':issue_id, 'state':'new', 'version':1}
+            result, committed = create_issue(engine, user, request, payload, (key, filename, digest))
+        return result
     finally:
         if key is not None and not committed:
             (root / key).unlink(missing_ok=True)

@@ -30,6 +30,16 @@ class IssueSubmission(Base):
     issue_id: Mapped[str] = mapped_column(ForeignKey('issues.id'), nullable=False)
 
 
+class OwnerIssueSubmission(Base):
+    """Bind an owner's retry key to one committed issue and its request digest."""
+    __tablename__ = 'owner_issue_submissions'
+
+    owner_id: Mapped[str] = mapped_column(String, primary_key=True)
+    key_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    issue_id: Mapped[str] = mapped_column(ForeignKey('issues.id'), nullable=False)
+
+
 class IssueDetail(Base):
     """The reported module is independent of the optional log attachment."""
     __tablename__ = 'issue_details'

@@ -45,6 +45,33 @@ it('allows the owner to include an optional log when registering an issue', asyn
   expect(fetcher.mock.calls[1][1].headers['X-CSRF-Token']).toBe('token')
 })
 
+it('reuses the owner issue submission key on uncertain failure and changes it when the log changes', async () => {
+  const fetcher = vi.fn((url:string, options?:RequestInit)=>{
+    if (options?.method === 'POST') return Promise.reject(new TypeError('network'))
+    return Promise.resolve(new Response(JSON.stringify({items:[],has_more:false})))
+  })
+  vi.stubGlobal('fetch',fetcher)
+  render(<OwnerIssues csrf="token" projects={[{id:'p1',name:'项目一',role:'owner'}]} />)
+  await screen.findByText('暂无问题。')
+  fireEvent.click(screen.getByRole('button',{name:'登记问题'}))
+  fireEvent.click(screen.getByRole('button',{name:'项目一'}))
+  fireEvent.change(screen.getByLabelText('功能模块'),{target:{value:'通信'}})
+  fireEvent.change(screen.getByLabelText('问题现象'),{target:{value:'连接失败'}})
+  fireEvent.change(screen.getByLabelText('问题日志（可选）'),{target:{files:[new File(['错误'],'failure.txt')]}})
+  fireEvent.click(screen.getByRole('button',{name:'提交问题'}))
+  await screen.findByText('网络异常，提交结果未知，请直接重试。')
+  fireEvent.click(screen.getByRole('button',{name:'提交问题'}))
+  await waitFor(()=>expect(fetcher.mock.calls.filter(([,options])=>options?.method === 'POST')).toHaveLength(2))
+  await screen.findByText('网络异常，提交结果未知，请直接重试。')
+  fireEvent.change(screen.getByLabelText('问题日志（可选）'),{target:{files:[new File(['其他'],'failure.txt')]}})
+  fireEvent.click(screen.getByRole('button',{name:'提交问题'}))
+  await waitFor(()=>expect(fetcher.mock.calls.filter(([,options])=>options?.method === 'POST')).toHaveLength(3))
+  const keys = fetcher.mock.calls.filter(([,options])=>options?.method === 'POST').map(([,options])=>(options!.headers as Record<string,string>)['Idempotency-Key'])
+  expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/)
+  expect(keys[1]).toBe(keys[0])
+  expect(keys[2]).not.toBe(keys[0])
+})
+
 it('asks for confirmation before deleting an issue', async () => {
   const issue = {id:'i1',project_name:'项目一',module:'通信',title:'连接失败',description:'故障',state:'new',version:2}
   const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[issue],has_more:false})))
