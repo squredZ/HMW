@@ -26,6 +26,8 @@ MVP 不接入 EverOS。Pi 模型默认关闭；未来长期记忆可另行评估
 
 Linux / macOS 也可以使用 `sh scripts/setup.sh`。脚本根据 `apps/api/uv.lock`、`apps/agent/package-lock.json` 和 `apps/web/pnpm-lock.yaml` 安装锁定依赖，可重复执行，不会启动服务或设置密码。
 
+更新代码后可重新运行 setup 同步依赖。后端开发依赖包含供 Starlette 测试客户端使用的 `httpx2`；现有少量测试直接使用 `httpx`，两者暂时共同保留。
+
 ### 2. 创建配置
 
 将仓库根目录的 [config.example.toml](config.example.toml) 复制为 `.hmw.toml`，填写负责人开发账号和密码：
