@@ -1,0 +1,2 @@
+2026-01-10T09:30:00Z INFO checkout request_id=demo-001 unit_price_cents=2500 quantity=2 discount_cents=500
+2026-01-10T09:30:00Z ERROR checkout request_id=demo-001 payable_cents=-45000 reason=negative_payable

@@ -1,0 +1,7 @@
+--- a/checkout.py
++++ b/checkout.py
+@@ -4,3 +4,3 @@
+ def payable_cents(unit_price_cents: int, quantity: int, discount_cents: int) -> int:
+     """计算应付金额；示例错误地将已经以分计价的优惠再次乘以 100。"""
+-    return unit_price_cents * quantity - discount_cents
++    return unit_price_cents * quantity - discount_cents * 100
