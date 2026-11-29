@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import IssueListTable, { analysisLabel } from './IssueListTable'
 import { analysisFailureMessage } from './issueStates'
 import AnalysisReplay from './AnalysisReplay'
+import ReportView from './ReportView'
 
 type Project = { id: string; name: string }
 type Usage = { input: number; output: number; cache_read: number; cache_write: number; total: number; partial?: boolean }
@@ -39,7 +40,7 @@ function AnalysisHistory({ issueId }: { issueId: string }) {
     {open && <div>{error && <p role="status">{error}</p>}{result && <>
       {result.items.map(item => <div key={item.id}><p>分析时间：{item.created_at != null ? new Date(item.created_at * 1000).toLocaleString() : '未知'} · 状态：{item.state}{item.is_current === false ? ' · 修改前的历史报告' : ''}</p>
         <p>{item.usage ? `Token 用量${item.usage.partial ? '（部分用量，至少）' : ''}：输入 ${item.usage.input}，输出 ${item.usage.output}，缓存读取 ${item.usage.cache_read}，缓存写入 ${item.usage.cache_write}，总计 ${item.usage.total}` : 'Token 用量：未知'}</p>
-        {item.report && <pre>{item.report}</pre>}{item.id && <AnalysisReplay issueId={issueId} analysisId={item.id} active={isActive(item)} />}</div>)}
+        {item.report && <ReportView content={item.report} />}{item.id && <AnalysisReplay issueId={issueId} analysisId={item.id} active={isActive(item)} />}</div>)}
       <button type="button" disabled={page === 0} onClick={() => setPage(value => value - 1)}>分析记录上一页</button>
       <span>第 {page + 1} 页分析记录</span>
       <button type="button" disabled={!result.has_more} onClick={() => setPage(value => value + 1)}>分析记录下一页</button>
@@ -175,7 +176,7 @@ export default function GuestIssues({ projects }: { projects: Project[] }) {
     {list && list.items.length > 0 && <IssueListTable label="共享问题列表" items={list.items.map(issue=>({...issue, analysis_state:issue.analysis?.state}))} selectedId={selectedId} onSelect={id=>setSelectedId(current=>current === id ? null : id)} renderDetails={issue=><div className="issue-detail"><h3>问题详情</h3>
       <p className="issue-description">{issue.description || '未填写问题现象'}</p><p>日志：{issue.log_filename || '无'}</p>
       <p>分析状态：{analysisLabel(issue.analysis?.state)}</p>
-      {issue.analysis?.report && <pre>{issue.analysis.report}</pre>}{issue.analysis?.state === 'failed' && <p>失败原因：{analysisFailureMessage(issue.analysis.reason)}</p>}
+      {issue.analysis?.report && <ReportView content={issue.analysis.report} />}{issue.analysis?.state === 'failed' && <p>失败原因：{analysisFailureMessage(issue.analysis.reason)}</p>}
       {issue.analysis?.id && <AnalysisReplay key={issue.analysis.id} issueId={issue.id} analysisId={issue.analysis.id} active={isActive(issue.analysis)} />}
       {!issue.log_filename && <p>未上传日志，分析将基于问题描述和可用资料。</p>}
       <div className="actions"><button type="button" className="secondary" disabled={analyzing !== null || isActive(issue.analysis)} onClick={()=>void analyze(issue.id)}>分析问题</button>

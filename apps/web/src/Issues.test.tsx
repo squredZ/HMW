@@ -73,7 +73,30 @@ it('shows historical reports after issue content changes', async () => {
   fireEvent.click(await screen.findByRole('button',{name:'查看问题：新现象'}))
   fireEvent.click(screen.getByRole('button',{name:'查看分析记录'}))
   expect(await screen.findByText(/修改前的历史报告/)).toBeTruthy()
-  expect(screen.getByText('旧报告')).toBeTruthy()
+  expect(await screen.findByText('旧报告')).toBeTruthy()
+})
+
+it('renders guest current and historical reports safely as Markdown', async () => {
+  const report = '# 排查结论\n\n- **原因**\n\n<script>alert(1)</script>\n\n![外部图](https://example.com/image.png)'
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'i1',project_name:'项目一',description:'现象',state:'new',analysis:{state:'completed',report}}],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[{id:'old',state:'completed',report:'# 历史结论',usage:null,is_current:false}],has_more:false})))
+  vi.stubGlobal('fetch',fetcher)
+  render(<GuestIssues projects={[]} />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：现象'}))
+  expect(await screen.findByRole('heading',{name:'排查结论'})).toBeTruthy()
+  expect(screen.getByText('原因').tagName).toBe('STRONG')
+  expect(document.querySelector('script')).toBeNull()
+  expect(document.querySelector('img')).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'查看分析记录'}))
+  expect(await screen.findByRole('heading',{name:'历史结论'})).toBeTruthy()
+})
+
+it('renders the owner issue report as Markdown', async () => {
+  const issue = {id:'i1',project_name:'项目一',title:'故障',description:'故障',state:'new',version:1,analysis:{state:'completed',report:'# 排查报告'}}
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[issue],has_more:false}))))
+  render(<OwnerIssues csrf="token" />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：故障'}))
+  expect(await screen.findByRole('heading',{name:'排查报告'})).toBeTruthy()
 })
 
 it('shows guest issues as a summary list and reveals details only when selected', async () => {

@@ -334,6 +334,7 @@ footer {
   line-height:1.8
 }
 .markdown-report { max-width:52rem; overflow-wrap:anywhere; line-height:1.65; }
+.markdown-report p { white-space:pre-line; }
 .markdown-report table { display:block; max-width:100%; overflow-x:auto; border-collapse:collapse; }
 .markdown-report th, .markdown-report td { padding:0.4rem 0.7rem; border-bottom:1px solid color-mix(in srgb, currentColor 15%, transparent); text-align:left; }
 .markdown-report blockquote { margin:1em 0; padding-left:1em; border-left:3px solid currentColor; }
