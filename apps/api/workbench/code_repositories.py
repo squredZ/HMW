@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Boolean, ForeignKey, Integer, String, delete, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from workbench.audit import record_audit
+from workbench.audit import AuditEvent, record_audit
 from workbench.db import Base
 from workbench.logging_utils import log_event
 from workbench.projects.models import Project, ProjectMember
@@ -24,6 +24,13 @@ class CodeRepository(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     path: Mapped[str] = mapped_column(String(4096), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class ProjectCodePolicy(Base):
+    """Persist explicit configuration even after the last repository is removed."""
+    __tablename__ = 'project_code_policies'
+    project_id: Mapped[str] = mapped_column(ForeignKey('projects.id'), primary_key=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
@@ -62,6 +69,23 @@ def selected_repositories(db: Session, project_id: str, repository_ids: list[str
     return [tuple(row) for row in rows]
 
 
+def project_repository_catalog(db: Session, project_id: str):
+    policy = db.get(ProjectCodePolicy, project_id)
+    exists = db.scalar(select(CodeRepository.id).where(CodeRepository.project_id == project_id).limit(1)) is not None
+    # Older versions had no policy row; their audit history preserves explicit removal.
+    legacy_configured = False
+    if policy is None and not exists:
+        legacy_configured = db.scalar(select(AuditEvent.id).where(
+            AuditEvent.action.in_(('code_repository.created', 'code_repository.updated', 'code_repository.deleted')),
+            AuditEvent.details['project_id'].as_string() == project_id).limit(1)) is not None
+    rows = db.execute(select(CodeRepository.id, CodeRepository.name, CodeRepository.path, CodeRepository.version)
+                      .where(CodeRepository.project_id == project_id, CodeRepository.enabled.is_(True))
+                      .order_by(CodeRepository.id).limit(11)).all()
+    if len(rows) > 10:
+        raise AgentError('code_repository_unavailable')
+    return (policy.version if policy else 0, policy is not None or exists or legacy_configured, [tuple(row) for row in rows])
+
+
 def install_code_repository_routes(app, engine, actor):
     def authorize(db, project_id, user, write=False):
         member = db.get(ProjectMember, (project_id, user))
@@ -71,6 +95,11 @@ def install_code_repository_routes(app, engine, actor):
             raise HTTPException(404, 'Not found')
 
     def changed(db, user, request, project_id, repo_id, action):
+        policy = db.get(ProjectCodePolicy, project_id)
+        if policy is None:
+            db.add(ProjectCodePolicy(project_id=project_id, version=1))
+        else:
+            policy.version += 1
         record_audit(db, actor_id=user, action=action, resource_id=repo_id,
                      request_id=request.state.request_id, details={'project_id':project_id})
 

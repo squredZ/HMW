@@ -5,6 +5,8 @@ export const issueStateLabels: Record<string, string> = {
 const analysisReasons: Record<string,string> = {
   model_not_configured:'分析模型未配置，请联系负责人配置模型。',
   code_root_unavailable:'项目代码目录不可用，请联系负责人检查配置。',
+  code_repository_unavailable:'项目代码库不可用，请联系负责人检查配置。',
+  code_repository_changed:'分析期间代码库配置已变更，请重新发起分析。',
   skill_root_unavailable:'技能目录不可用，请联系负责人检查配置。',
   skill_limit:'匹配的 Skill 过多或内容过长，请联系负责人调整。',
   skill_changed:'分析期间 Skill 已变更，请重新发起分析。',
