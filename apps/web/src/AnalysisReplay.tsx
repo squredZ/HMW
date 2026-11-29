@@ -18,12 +18,12 @@ function describe(event:Event):string {
   return '运行事件'
 }
 
-type ReplayProps = {issueId:string; analysisId:string; active:boolean} | {taskId:string; active:boolean}
+type ReplayProps = {issueId:string; analysisId:string; active:boolean; owner?:boolean} | {taskId:string; active:boolean}
 
 export default function AnalysisReplay(props:ReplayProps) {
   const {active} = props
   const endpoint = 'taskId' in props ? `/api/guest/tasks/${encodeURIComponent(props.taskId)}/events`
-    : `/api/guest/issues/${encodeURIComponent(props.issueId)}/analyses/${encodeURIComponent(props.analysisId)}/events`
+    : `/api/${props.owner ? '' : 'guest/'}issues/${encodeURIComponent(props.issueId)}/analyses/${encodeURIComponent(props.analysisId)}/events`
   const [open, setOpen] = useState(false)
   const [cursors, setCursors] = useState([0])
   const [page, setPage] = useState<EventPage | null>(null)

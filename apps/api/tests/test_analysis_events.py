@@ -40,7 +40,7 @@ print(json.dumps({'type':'answer','answer':{'answer':'ok','citations':[]}}),flus
 
 def test_analysis_events_are_persistent_and_available_to_guests(tmp_path, monkeypatch):
     root = tmp_path / 'objects'
-    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', dev_users={'owner':'password'}, storage_root=root)
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', testing=True, dev_users={'owner':'password'}, storage_root=root)
     config = tmp_path / 'config.toml'
     config.write_text(f'[analysis]\ncode_root="{tmp_path.as_posix()}"\n')
     class Agent:
@@ -63,3 +63,17 @@ def test_analysis_events_are_persistent_and_available_to_guests(tmp_path, monkey
         assert response.json()['items'][1]['details']['tool'] == 'read_resource'
         assert guest.get(f'/api/guest/issues/{issue}/analyses/missing/events').status_code == 404
         assert owner.get(url).status_code == 401
+        history = owner.get(f'/api/issues/{issue}/analyses')
+        assert history.status_code == 200 and history.headers['cache-control'] == 'no-store'
+        assert history.json()['items'][0]['id'] == run
+        owner_events = owner.get(f'/api/issues/{issue}/analyses/{run}/events')
+        assert owner_events.status_code == 200 and owner_events.json() == response.json()
+        assert guest.get(f'/api/issues/{issue}/analyses').status_code == 401
+        assert owner.get(f'/api/issues/{issue}/analyses/missing/events').status_code == 404
+        outsider = {'X-User-ID':'outsider', 'X-Principal-Type':'human_session'}
+        assert other.get(f'/api/issues/{issue}/analyses', headers=outsider).status_code == 404
+        assert other.get(f'/api/issues/{issue}/analyses/{run}/events', headers=outsider).status_code == 404
+        assert owner.get(f'/api/issues/{issue}/analyses?limit=101').status_code == 422
+        assert owner.delete(f'/api/issues/{issue}?expected_version=1', headers=csrf).status_code == 204
+        assert owner.get(f'/api/issues/{issue}/analyses').status_code == 404
+        assert owner.get(f'/api/issues/{issue}/analyses/{run}/events').status_code == 404

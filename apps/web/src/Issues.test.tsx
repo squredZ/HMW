@@ -99,6 +99,39 @@ it('renders the owner issue report as Markdown', async () => {
   expect(await screen.findByRole('heading',{name:'排查报告'})).toBeTruthy()
 })
 
+it('lets the owner inspect analysis history and replay using owner endpoints', async () => {
+  const issue = {id:'i1',project_name:'项目一',title:'故障',description:'故障',state:'new',version:1,analysis:{state:'completed',report:'报告'}}
+  const fetcher = vi.fn((url:string)=>Promise.resolve(new Response(JSON.stringify(url.includes('/events?')
+    ? {items:[{id:1,type:'started',created_at:1,details:{}}],has_more:false}
+    : url.includes('/analyses?') ? {items:[{id:'run',state:'completed',report:'历史分析',usage:null,is_current:true}],has_more:false}
+    : {items:[issue],has_more:false}))))
+  vi.stubGlobal('fetch',fetcher)
+  render(<OwnerIssues csrf="token" />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：故障'}))
+  fireEvent.click(screen.getByRole('button',{name:'查看分析记录'}))
+  expect(await screen.findByText('历史分析')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button',{name:'查看运行过程'}))
+  expect(await screen.findByText('开始分析')).toBeTruthy()
+  expect(fetcher.mock.calls.some(([url])=>url.startsWith('/api/issues/i1/analyses/run/events?'))).toBe(true)
+})
+
+it('refreshes active owner analysis history until it completes', async () => {
+  const issue = {id:'i1',project_name:'项目一',title:'故障',description:'故障',state:'new',version:1}
+  let historyCalls = 0
+  const fetcher = vi.fn((url:string)=>{
+    if (!url.includes('/analyses?')) return Promise.resolve(new Response(JSON.stringify({items:[issue],has_more:false})))
+    historyCalls++
+    return Promise.resolve(new Response(JSON.stringify({items:[{id:'run',state:historyCalls === 1 ? 'running' : 'completed',usage:null}],has_more:false})))
+  })
+  vi.stubGlobal('fetch',fetcher)
+  render(<OwnerIssues csrf="token" />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：故障'}))
+  fireEvent.click(screen.getByRole('button',{name:'查看分析记录'}))
+  await screen.findByText(/状态：running/)
+  expect(await screen.findByText(/状态：completed/, {}, {timeout:5000})).toBeTruthy()
+  expect(historyCalls).toBe(2)
+})
+
 it('shows guest issues as a summary list and reveals details only when selected', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({items:[{id:'i1',project_name:'项目一',module:'通信',description:'连接失败\n完整排查细节',log_filename:'a.log',state:'new',analysis:{state:'completed',report:'完整分析报告'}}],has_more:false}))))
   render(<GuestIssues projects={[]} />)
