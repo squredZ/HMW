@@ -49,10 +49,11 @@ it('creates a revision draft without changing the original until publication', a
   fireEvent.click(await screen.findByRole('button',{name:'查看 指南.md'}))
   fireEvent.click(await screen.findByRole('button',{name:'编辑知识'}))
   fireEvent.change(screen.getByLabelText('修订内容'),{target:{value:'新内容'}})
+  fireEvent.change(screen.getByLabelText('修订特性模块'),{target:{value:'通信'}})
   fireEvent.click(screen.getByRole('button',{name:'创建修订草稿'}))
   expect(await screen.findByText('已创建修订草稿，发布后将替换原版本。')).toBeTruthy()
   expect(screen.getByText('新内容')).toBeTruthy()
-  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({content:'新内容'})
+  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({content:'新内容',module:'通信'})
   expect(screen.getByRole('button',{name:'发布知识'})).toBeTruthy()
 })
 

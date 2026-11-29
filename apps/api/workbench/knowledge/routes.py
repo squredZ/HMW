@@ -40,6 +40,7 @@ class PublishBatchInput(BaseModel):
 class KnowledgeRevisionInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     content: str = Field(min_length=1, max_length=100000)
+    module: str | None = Field(default=None, max_length=200)
 
 
 class SkillInput(BaseModel):
@@ -282,6 +283,10 @@ def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: P
             raise HTTPException(422, 'Invalid revision content') from exc
         if not payload.content.strip() or '\x00' in payload.content or len(raw) > max_file_bytes:
             raise HTTPException(422, 'Invalid revision content')
+        try:
+            revised_module = module_name(payload.module) if payload.module is not None else None
+        except ValueError as exc:
+            raise HTTPException(422, 'Invalid module') from exc
         with Session(engine) as db:
             parent = db.get(KnowledgeVersion, version_id)
             if parent is None:
@@ -322,7 +327,8 @@ def install_knowledge_routes(app: FastAPI, engine: Engine, actor, object_root: P
                 filename = f'{Path(source.filename).stem[:220]}-修订.txt'
                 db.add(SourceVersion(id=source_id, project_id=parent.project_id, filename=filename,
                                      object_key=key, sha256=hashlib.sha256(raw).hexdigest()))
-                db.add(SourceModule(source_id=source_id, module=source_module.module if source_module else PUBLIC_MODULE))
+                db.add(SourceModule(source_id=source_id, module=revised_module if revised_module is not None
+                                    else source_module.module if source_module else PUBLIC_MODULE))
                 db.add(KnowledgeVersion(id=new_id, source_id=source_id, project_id=parent.project_id,
                                         content=payload.content, state='draft',
                                         locator={'start_line':1, 'end_line':len(payload.content.splitlines())}))

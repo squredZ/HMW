@@ -26,6 +26,7 @@ export default function KnowledgeManager({ csrf, projects }: { csrf: string; pro
   const [message, setMessage] = useState('')
   const [editing, setEditing] = useState(false)
   const [revisionContent, setRevisionContent] = useState('')
+  const [revisionModule, setRevisionModule] = useState('')
 
   async function load(nextOffset = 0) {
     if (!project) return
@@ -69,12 +70,12 @@ export default function KnowledgeManager({ csrf, projects }: { csrf: string; pro
   }
 
   async function createRevision() {
-    if (!detail || !revisionContent.trim() || busy) return
+    if (!detail || !revisionContent.trim() || !revisionModule.trim() || busy) return
     setBusy(true); setMessage('')
     let created = false
     try {
       const result = await api<{id:string}>(`/api/knowledge/${encodeURIComponent(detail.id)}/revisions`, {method:'POST',
-        headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({content:revisionContent})})
+        headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({content:revisionContent,module:revisionModule})})
       created = true
       const revised = await api<Detail>(`/api/knowledge/${encodeURIComponent(result.id)}`)
       setDetail(revised); setVisible(false); setEditing(false)
@@ -97,8 +98,8 @@ export default function KnowledgeManager({ csrf, projects }: { csrf: string; pro
       {detail.locator?.warnings?.map(warning => <p key={warning}>{reviewWarnings[warning] ?? '原文件存在需要人工核对的内容。'}</p>)}
       {detail.locator?.anchors && <details><summary>查看来源定位</summary><ul>{detail.locator.anchors.map((anchor, index) => <li key={index}>第 {anchor.line} 行：{detail.locator?.kind === 'docx' ? `${anchor.kind === 'table' ? '表格' : '段落'} ${anchor.index}` : `幻灯片 ${anchor.slide}，元素 ${anchor.element}`}</li>)}</ul></details>}
       <pre>{detail.content}</pre>
-      {detail.state !== 'retired' && detail.can_revise !== false && !editing && <button type="button" className="secondary" disabled={busy} onClick={()=>{setRevisionContent(detail.content);setEditing(true);setMessage('')}}>编辑知识</button>}
-      {editing && <div><p>将创建独立修订草稿；发布后才替换原版本。</p><label>修订内容<textarea rows={10} maxLength={100000} value={revisionContent} disabled={busy} onChange={event=>setRevisionContent(event.target.value)} /></label><div className="actions"><button type="button" disabled={busy || !revisionContent.trim()} onClick={()=>void createRevision()}>创建修订草稿</button><button type="button" className="secondary" disabled={busy} onClick={()=>setEditing(false)}>取消编辑</button></div></div>}
+      {detail.state !== 'retired' && detail.can_revise !== false && !editing && <button type="button" className="secondary" disabled={busy} onClick={()=>{setRevisionContent(detail.content);setRevisionModule(detail.module ?? '公共知识');setEditing(true);setMessage('')}}>编辑知识</button>}
+      {editing && <div><p>将创建独立修订草稿；发布后才替换原版本。</p><label>修订特性模块<input maxLength={200} value={revisionModule} disabled={busy} onChange={event=>setRevisionModule(event.target.value)} /></label><label>修订内容<textarea rows={10} maxLength={100000} value={revisionContent} disabled={busy} onChange={event=>setRevisionContent(event.target.value)} /></label><div className="actions"><button type="button" disabled={busy || !revisionContent.trim() || !revisionModule.trim()} onClick={()=>void createRevision()}>创建修订草稿</button><button type="button" className="secondary" disabled={busy} onClick={()=>setEditing(false)}>取消编辑</button></div></div>}
       {detail.state !== 'retired' && <label className="check"><input type="checkbox" checked={visible} disabled={busy || editing} onChange={event => setVisible(event.target.checked)} />允许临时访客查看此知识</label>}
       {detail.state === 'draft' && <button type="button" disabled={busy || editing} onClick={() => change('publish')}>发布知识</button>}
       {detail.state === 'published' && <p>停用后访客将无法查看；如需再次发布，请重新导入文件。</p>}

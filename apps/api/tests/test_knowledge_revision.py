@@ -11,6 +11,31 @@ import pytest
 from test_guest_questions import submit
 from workbench.app import create_app
 from workbench.knowledge.models import GuestPublication, KnowledgeVersion, SourceVersion
+from workbench.questions.library import ProjectLibrary
+
+
+def test_revision_moves_knowledge_module_only_when_published(tmp_path):
+    root = tmp_path / 'objects'
+    app = create_app(f'sqlite:///{tmp_path / "db.sqlite"}', dev_users={'owner':'password'}, storage_root=root)
+    with TestClient(app) as owner, TestClient(app) as guest:
+        csrf = {'X-CSRF-Token':owner.post('/api/dev/session', json={'username':'owner','password':'password'}).json()['csrf_token']}
+        project = owner.post('/api/projects', headers=csrf, json={'name':'项目'}).json()['id']
+        original = submit(owner, app, root, project, csrf, '知识内容', share=True)
+        body = {'content':'知识内容', 'module':' 通信 '}
+        assert guest.post(f'/api/knowledge/{original}/revisions', json=body).status_code == 401
+        response = owner.post(f'/api/knowledge/{original}/revisions', headers=csrf, json=body)
+        assert response.status_code == 201
+        revised = response.json()['id']
+        assert owner.get(f'/api/knowledge/{revised}').json()['module'] == '通信'
+        old_library = ProjectLibrary(app.state.engine, 'owner', project, root, 100000, allowed_modules=['公共知识'])
+        new_library = ProjectLibrary(app.state.engine, 'owner', project, root, 100000, allowed_modules=['通信'])
+        assert [item['id'] for item in old_library.list_documents()['documents']] == [original]
+        assert new_library.list_documents()['documents'] == []
+        assert owner.post('/api/knowledge/publish-batch', headers=csrf, json={'version_ids':[revised]}).status_code == 200
+        assert old_library.list_documents()['documents'] == []
+        assert [item['id'] for item in new_library.list_documents()['documents']] == [revised]
+        assert owner.post(f'/api/knowledge/{revised}/revisions', headers=csrf,
+                          json={'content':'知识内容','module':'\n'}).status_code == 422
 
 
 def test_revised_knowledge_is_a_new_draft_and_replaces_original_on_publish(tmp_path):
