@@ -166,14 +166,55 @@ it('ignores unknown stages and hides stream error details', async () => {
   expect(screen.queryByText(/secret/)).toBeNull()
 })
 
-it('reports a truncated stream without adding a conversation turn', async () => {
+it('retains the partial process for a truncated stream without presenting it as an answer', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('data: {"type":"progress","stage":"answering"}\n\n')))
   render(<GuestQuestions projects={[{id:'p1',name:'项目一'}]} />)
   fireEvent.change(screen.getByLabelText('问答项目'),{target:{value:'p1'}})
   fireEvent.change(screen.getByLabelText('问题'),{target:{value:'接口版本'}})
   fireEvent.click(screen.getByRole('button',{name:'发送'}))
   await screen.findByText('问答连接中断，请稍后重试。')
-  expect(screen.queryByText('接口版本', {selector:'.conversation-user p'})).toBeNull()
+  expect(screen.getByText('接口版本', {selector:'.conversation-user p'})).toBeTruthy()
+  expect(screen.getByText('未收到回答')).toBeTruthy()
+  expect(screen.getByText('连接中断时，服务端可能已完成处理。')).toBeTruthy()
+  fireEvent.click(screen.getByText('查看处理过程'))
+  expect(screen.getByText('整理回答')).toBeTruthy()
+  expect((screen.getByLabelText('问题') as HTMLTextAreaElement).value).toBe('接口版本')
+})
+
+it('retains safe tool steps when the server reports a failed turn', async () => {
+  const events = [
+    {type:'progress',stage:'reading'},
+    {type:'tool',operation:'read_knowledge',result:'failed',content:'秘密'},
+    {type:'error',message:'敏感错误'},
+  ].map(event=>`data: ${JSON.stringify(event)}\n\n`).join('')
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(new Response(events)))
+  render(<GuestQuestions projects={[{id:'p1',name:'项目一'}]} />)
+  fireEvent.change(screen.getByLabelText('问答项目'),{target:{value:'p1'}})
+  fireEvent.change(screen.getByLabelText('问题'),{target:{value:'接口版本'}})
+  fireEvent.click(screen.getByRole('button',{name:'发送'}))
+  await screen.findByText('问答处理失败，请稍后重试。')
+  fireEvent.click(screen.getByText('查看处理过程'))
+  expect(screen.getByText('阅读知识 · 失败')).toBeTruthy()
+  expect(screen.queryByText(/秘密|敏感错误/)).toBeNull()
+})
+
+it('keeps a failed attempt separate from a successful retry and clears both on reset', async () => {
+  const error = 'data: {"type":"progress","stage":"reading"}\n\ndata: {"type":"error"}\n\n'
+  const result = 'data: {"type":"result","data":{"kind":"generated","message":"重试回答","search_limited":false,"evidence":[]}}\n\n'
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(error)).mockResolvedValueOnce(new Response(result))
+  vi.stubGlobal('fetch',fetcher)
+  render(<GuestQuestions projects={[{id:'p1',name:'项目一'}]} />)
+  fireEvent.change(screen.getByLabelText('问答项目'),{target:{value:'p1'}})
+  fireEvent.change(screen.getByLabelText('问题'),{target:{value:'接口版本'}})
+  fireEvent.click(screen.getByRole('button',{name:'发送'}))
+  await screen.findByText('未收到回答')
+  fireEvent.click(screen.getByRole('button',{name:'发送'}))
+  await screen.findByText('重试回答')
+  expect(screen.getByText('未收到回答')).toBeTruthy()
+  expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual(JSON.parse(fetcher.mock.calls[0][1].body))
+  fireEvent.click(screen.getByRole('button',{name:'开始新对话'}))
+  expect(screen.queryByText('未收到回答')).toBeNull()
+  expect(screen.queryByText('重试回答')).toBeNull()
 })
 
 it('keeps a bounded, sanitized history of progress after the answer', async () => {
