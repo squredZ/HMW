@@ -27,6 +27,7 @@ from workbench.logging_utils import log_event
 from workbench.issues.models import Issue, IssueDetail, IssueSubmission
 from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis, IssueAnalysisUsage, IssueContentRevision, IssueAnalysisContent
 from workbench.issues.history import analysis_events, analysis_history
+from workbench.issues.submission import queue_analysis
 from workbench.knowledge.models import GuestPublication, KnowledgeVersion, SourceVersion, SourceModule, ProjectSkill
 from workbench.knowledge.modules import PUBLIC_MODULE
 from workbench.knowledge.source_access import verified_download
@@ -260,32 +261,7 @@ def install_guest_routes(app: FastAPI, engine: Engine, dev_users: dict[str, str]
     @app.post('/api/guest/issues/{issue_id}/analyze', status_code=202)
     def request_analysis(issue_id: str, request: Request):
         visitor_id = require_guest(request)
-        job_id = str(uuid4())
-        try:
-            with Session(engine) as db, db.begin():
-                # Serialize with deletion before reading state or creating a queued run.
-                locked = db.execute(update(Issue).where(Issue.id == issue_id, Issue.state != 'deleted',
-                                    Issue.project_id.in_(select(Project.id).where(Project.owner == owner_id)))
-                                    .values(version=Issue.version)).rowcount
-                if not locked:
-                    raise HTTPException(404, 'Not found')
-                item = db.execute(select(Issue, IssueAttachment).join(Project, Project.id == Issue.project_id)
-                                  .outerjoin(IssueAttachment, IssueAttachment.issue_id == Issue.id)
-                                  .where(Issue.id == issue_id, Project.owner == owner_id)).first()
-                if item is None:
-                    raise HTTPException(404, 'Not found')
-                project_id = item[0].project_id
-                db.add(IssueAnalysis(id=job_id, issue_id=issue_id, state='queued',
-                                     created_at=datetime.now(timezone.utc).timestamp()))
-                revision = db.get(IssueContentRevision, issue_id)
-                db.add(IssueAnalysisContent(analysis_id=job_id, revision=revision.revision if revision else ''))
-                record_audit(db, actor_id=visitor_id, action='issue.analysis.requested', resource_id=issue_id,
-                             request_id=request.state.request_id, details={'analysis_id':job_id})
-        except IntegrityError as exc:
-            raise HTTPException(409, 'Analysis already queued or running') from exc
-        log_event(issue_logger, logging.INFO, 'issues', 'analysis_queued',
-                  request_id=request.state.request_id, issue_id=issue_id, analysis_id=job_id, project_id=project_id)
-        return {'id':job_id, 'state':'queued'}
+        return queue_analysis(engine, owner_id, visitor_id, issue_id, request.state.request_id)
 
     def answer_question(payload: GuestQuestion, request: Request, progress=None, cancelled=None):
         visitor = require_guest(request)

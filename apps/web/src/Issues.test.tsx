@@ -115,6 +115,22 @@ it('lets the owner inspect analysis history and replay using owner endpoints', a
   expect(fetcher.mock.calls.some(([url])=>url.startsWith('/api/issues/i1/analyses/run/events?'))).toBe(true)
 })
 
+it('lets the owner start analysis and refresh its state', async () => {
+  const issue = {id:'i1',project_name:'项目一',title:'故障',description:'故障',state:'new',version:1}
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({items:[issue],has_more:false})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({id:'run',state:'queued'}),{status:202}))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items:[{...issue,analysis_state:'queued'}],has_more:false})))
+  vi.stubGlobal('fetch',fetcher)
+  render(<OwnerIssues csrf="token" />)
+  fireEvent.click(await screen.findByRole('button',{name:'查看问题：故障'}))
+  fireEvent.click(screen.getByRole('button',{name:'开始分析'}))
+  await waitFor(()=>expect(fetcher.mock.calls.some(([url])=>url === '/api/issues/i1/analyze')).toBe(true))
+  const call = fetcher.mock.calls.find(([url])=>url === '/api/issues/i1/analyze')!
+  expect(call[1].headers['X-CSRF-Token']).toBe('token')
+  expect(await screen.findByText('分析已排队。')).toBeTruthy()
+  expect((screen.getByRole('button',{name:'分析排队中'}) as HTMLButtonElement).disabled).toBe(true)
+})
+
 it('refreshes active owner analysis history until it completes', async () => {
   const issue = {id:'i1',project_name:'项目一',title:'故障',description:'故障',state:'new',version:1}
   let historyCalls = 0

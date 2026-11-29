@@ -23,6 +23,7 @@ from workbench.audit import record_audit
 from workbench.logging_utils import log_event
 from workbench.issues.models import Issue, IssueDetail
 from workbench.issues.history import analysis_events, analysis_history
+from workbench.issues.submission import queue_analysis
 from workbench.issues.analysis_models import IssueAttachment, IssueAnalysis, IssueContentRevision, IssueAnalysisContent
 from workbench.issues.body_limit import IssueBodyLimit
 from workbench.db import Base
@@ -418,6 +419,12 @@ def create_app(database_url: str = "sqlite:///./workbench.db", testing: bool = F
                                'created_at':(issue.created_at if issue.created_at.tzinfo else issue.created_at.replace(tzinfo=timezone.utc)).isoformat()}
                               for issue, name, module, attachment_module, filename, analysis in rows[:limit]],
                     'has_more':len(rows) > limit}
+
+    @app.post('/api/issues/{issue_id}/analyze', status_code=202)
+    def owner_request_analysis(issue_id: str, request: Request, x_user_id: str | None = Header(default=None),
+                               x_principal_type: str | None = Header(default=None), x_csrf_token: str | None = Header(default=None)):
+        user = actor(request, x_user_id, x_principal_type, x_csrf_token, True)
+        return queue_analysis(engine, user, user, issue_id, request.state.request_id)
 
     @app.get('/api/issues/{issue_id}/analyses')
     def owner_analysis_history(issue_id: str, request: Request, response: Response,

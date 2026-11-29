@@ -5,7 +5,7 @@ import ReportView from './ReportView'
 type Usage = {input:number; output:number; cache_read:number; cache_write:number; total:number; partial?:boolean}
 type Analysis = {id:string; state:string; report?:string | null; usage?:Usage | null; created_at?:number; is_current?:boolean}
 
-export default function IssueAnalysisHistory({issueId, owner = false}:{issueId:string; owner?:boolean}) {
+export default function IssueAnalysisHistory({issueId, owner = false, revision = 0}:{issueId:string; owner?:boolean; revision?:number}) {
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(0)
   const [result, setResult] = useState<{items:Analysis[]; has_more:boolean} | null>(null)
@@ -34,7 +34,7 @@ export default function IssueAnalysisHistory({issueId, owner = false}:{issueId:s
     }
     void load()
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [base, issueId, open, page])
+  }, [base, issueId, open, page, revision])
   return <div><button type="button" className="secondary" onClick={() => setOpen(value => !value)}>{open ? '收起分析记录' : '查看分析记录'}</button>
     {open && <div>{error && <p role="status">{error}</p>}{result && <>
       {result.items.map(item => <div key={item.id}><p>分析时间：{item.created_at != null ? new Date(item.created_at * 1000).toLocaleString() : '未知'} · 状态：{item.state}{item.is_current === false ? ' · 修改前的历史报告' : ''}</p>
